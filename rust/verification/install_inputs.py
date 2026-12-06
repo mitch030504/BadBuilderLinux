@@ -5,8 +5,10 @@ COPY_DIRECTORY, COPY_FILE, WRITE_FILE, RENAME_FILE = range(4)
 GiB = 1024 ** 3
 
 
-def op(kind, dest, source=None, contents=None, allowed=None):
+def op(kind, dest, source=None, contents=None, allowed=None, optional=None):
     value = {'kind': kind, 'dest': dest}
+    if optional is not None:
+        value['optional'] = optional
     if source is not None:
         value['source'] = source
     if contents is not None:
@@ -31,6 +33,14 @@ STAGING = {
     'bootstrap-xeunshackle': [['XeUnshackle-BETA/BadUpdatePayload/default.xex', 'xeunshackle'], ['XeUnshackle-BETA/Apps/Dash/dash.xex', 'dash'],
                               ['XeUnshackle-BETA/readme.txt', 'read me']],
     'bootstrap-freemyxe': [['FreeMyXe.xex', 'freemyxe'], ['notes.txt', 'n']],
+    'bootstrap-xeunshackle-max': [['XeUnshackle-Max/BadUpdatePayload/default.xex', 'max'], ['XeUnshackle-Max/BadUpdatePayload/xke.bin', 'k' * 70],
+                                  ['XeUnshackle-Max/launch.ini', '[Paths]\nDefault = Usb:\\Apps\\Aurora\\Aurora.xex\n'],
+                                  ['XeUnshackle-Max/Plugins/network.xex', 'not installed']],
+    'exploit-peerpressure': [['BadUpdatePayload/' + name, name] for name in [
+        'default.xex', 'BadUpdateExploit-2ndStage.bin', 'BadUpdateExploit-3rdStage.bin', 'BadUpdateExploit-4thStage.bin',
+        'BadUpdateExploit-Data.bin', 'SoftmodData.zip', 'bootanim.xex', 'update_data.bin', 'xke_update.bin',
+        'SoftmodExtras/SoftmodExtras.ini', 'SoftmodExtras/Xell/boot.ini', 'SoftmodExtras/Xell/xell-2f.bin']] +
+        [['Content/0000000000000000/5841122D/00000001/DaTArrest_Xbox360BadUpdate', 'd' * 9000]],
     'homebrew-aurora': [['Aurora.xex', 'aurora'], ['Skins/Default/skin.xzp', 'skin'], ['Data', None]],
     'homebrew-xexmenu': [['Apps/XeXMenu/default.xex', 'xexmenu']],
     'homebrew-simple360nandflasher': [['Simple 360 NAND Flasher/default.xex', 'flasher'], ['Simple 360 NAND Flasher/é ünïcode.txt', 'é']],
@@ -42,16 +52,19 @@ STAGING = {
 def inputs():
     cases = []
 
-    def install(name, artifacts, operations=None, capacity=GiB, execute=True):
-        cases.append(dict(op='install', artifacts=artifacts, extra=operations if operations is not None else [],
-                          capacity=capacity, execute=execute, case=name))
+    def install(name, artifacts, operations=None, capacity=GiB, execute=True, mount=None):
+        case = dict(op='install', artifacts=artifacts, extra=operations if operations is not None else [],
+                    capacity=capacity, execute=execute, case=name)
+        if mount is not None:
+            case['mount'] = mount
+        cases.append(case)
 
     def catalog(name, exploit, bootstrap, firmware, homebrew, staging, operations=None, capacity=GiB, execute=True):
         cases.append(dict(op='catalog_install', exploit=exploit, bootstrap=bootstrap, firmware=firmware, homebrew=homebrew,
                           staging=staging, extra=operations if operations is not None else extra(), capacity=capacity,
                           execute=execute, case=name))
 
-    for exploit, bootstrap, homebrew in itertools.product(range(3), range(2), [False, True]):
+    for exploit, bootstrap, homebrew in itertools.product(range(4), range(3), [False, True]):
         catalog(f'catalog-{exploit}-{bootstrap}-{int(homebrew)}', exploit, bootstrap, False, homebrew, STAGING)
     catalog('catalog-firmware', 2, 0, True, False, STAGING)
     catalog('catalog-firmware-missing-layout', 2, 0, True, False, {})
@@ -136,4 +149,26 @@ def inputs():
     install('unicode-names', [{'name': 'Uni', 'layout': None, 'files': [['é/ü.txt', 'ü'], ['ß.txt', 'ß']],
                                'operations': [op(COPY_DIRECTORY, 'Ünï', '.')]}])
     install('long-dest', [dict(plain, operations=[op(WRITE_FILE, 'a' * 256, contents='x')])])
+    # 2.5.0: optional overlays, shape checks, the FAT32 cluster estimate and the mount checks.
+    first = {'name': 'First', 'layout': None, 'files': [['same.bin', 'first'], ['keep.txt', 'k']], 'operations': [op(COPY_DIRECTORY, '.', '.')]}
+    second = {'name': 'Second', 'layout': None, 'files': [['same.bin', 'second!']]}
+    install('optional-overlay-collides', [first, dict(second, operations=[op(COPY_DIRECTORY, '.', '.', optional=['SAME.bin'])])])
+    install('optional-overlay-alone', [dict(second, operations=[op(COPY_DIRECTORY, '.', '.', optional=['same.bin'])])])
+    install('optional-overlay-absent', [dict(second, operations=[op(COPY_DIRECTORY, '.', '.', optional=['other.bin', 'Third.bin'])])])
+    install('optional-and-required', [first, dict(second, operations=[op(COPY_DIRECTORY, '.', '.', allowed=['same.bin'],
+                                                                         optional=['Same.BIN'])])])
+    install('optional-on-rename', [dict(second, operations=[op(COPY_DIRECTORY, '.', '.'),
+                                                            op(RENAME_FILE, 'moved.bin', 'same.bin', optional=['moved.bin'])])])
+    install('required-unmatched-order', [dict(second, operations=[op(COPY_DIRECTORY, '.', '.', allowed=['z.bin', 'A.bin', 'z.BIN'])])])
+    install('file-beneath-file', [], operations=[op(WRITE_FILE, 'Apps/tool', contents='t'), op(WRITE_FILE, 'apps/TOOL/inner.txt', contents='i')])
+    install('directory-beneath-file', [dict(plain, operations=[op(COPY_DIRECTORY, 'Apps/root.txt/sub', 'dir')])],
+            operations=[op(WRITE_FILE, 'apps/ROOT.TXT', contents='r')])
+    install('file-equals-directory', [dict(plain, operations=[op(COPY_DIRECTORY, 'Apps', 'dir')])], operations=[op(WRITE_FILE, 'APPS', contents='r')])
+    names = {'name': 'Names', 'layout': None, 'operations': [op(COPY_DIRECTORY, 'Apps', '.')],
+             'files': [[f'folder {index:02d} with a long name/file {index:03d} with an even longer name.txt', 'x' * (index * 397)]
+                       for index in range(40)] + [['Empty Folder', None], ['a/b/c/d/e.txt', '']]}
+    for capacity in [GiB, 4 * GiB, 64 * GiB, 2**31 * 512 - 512, 2**31 * 512]:
+        install(f'cluster-estimate-{capacity}', [names], capacity=capacity, execute=False)
+    for mount in ['mounted', 'unmounted', 'lost']:
+        install(f'mount-{mount}', [first], mount=mount)
     return cases

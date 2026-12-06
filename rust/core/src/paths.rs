@@ -269,6 +269,69 @@ pub fn cache_root_with(
     full_path(&home.join(".cache").join("badbuilder"))
 }
 
+/// `LinuxProtectedPaths.TryResolveRealPath`: the full path with every symbolic link along it
+/// followed to its final target; a part that cannot be read is kept as it is.
+pub fn resolve_real_path(path: &str) -> Option<String> {
+    if path.trim().is_empty() {
+        return None;
+    }
+    let full = full_path(Path::new(path)).ok()?;
+    let mut current = PathBuf::new();
+    for component in full.components() {
+        current.push(component.as_os_str());
+        if !matches!(component, std::path::Component::Normal(_)) {
+            continue;
+        }
+        let mut hops = 0;
+        while fs::symlink_metadata(&current).is_ok_and(|m| m.file_type().is_symlink()) && hops < 40
+        {
+            let Ok(target) = fs::read_link(&current) else {
+                break;
+            };
+            let base = current.parent().map(Path::to_path_buf).unwrap_or_default();
+            match full_path(&base.join(target)) {
+                Ok(next) => current = next,
+                Err(_) => break,
+            }
+            hops += 1;
+        }
+    }
+    Some(current.to_string_lossy().into_owned())
+}
+
+/// `LinuxUserHome.ParsePasswdHome`: the home folder of `uid` in /etc/passwd text.
+pub fn passwd_home(passwd: &str, uid: u32) -> Option<String> {
+    for line in passwd.split('\n') {
+        let entry = line.trim_end_matches('\r');
+        if entry.is_empty() || entry.starts_with('#') {
+            continue;
+        }
+        let fields: Vec<&str> = entry.split(':').collect();
+        if fields.len() < 7 {
+            continue;
+        }
+        let digits = !fields[2].is_empty() && fields[2].bytes().all(|b| b.is_ascii_digit());
+        if digits && fields[2].parse::<u32>().ok() == Some(uid) {
+            return (!fields[5].trim().is_empty()).then(|| fields[5].to_owned());
+        }
+    }
+    None
+}
+
+/// `LinuxUserHome.ParsePasswdHomes`: every absolute home folder in /etc/passwd text.
+pub fn passwd_homes(passwd: &str) -> Vec<String> {
+    passwd
+        .split('\n')
+        .map(|line| line.trim_end_matches('\r'))
+        .filter(|entry| !entry.is_empty() && !entry.starts_with('#'))
+        .filter_map(|entry| {
+            let fields: Vec<&str> = entry.split(':').collect();
+            (fields.len() >= 7 && !fields[5].trim().is_empty() && fields[5].starts_with('/'))
+                .then(|| fields[5].to_owned())
+        })
+        .collect()
+}
+
 /// Directories searched for commands when running as root, ignoring the caller's `PATH`.
 pub const SYSTEM_SEARCH_PATH: [&str; 6] = [
     "/usr/sbin",

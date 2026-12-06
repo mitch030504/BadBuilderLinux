@@ -16,6 +16,79 @@ pub fn is_supported_disk_size(size: u64) -> bool {
     (MINIMUM_DISK_SIZE..=MAXIMUM_DISK_SIZE).contains(&size)
 }
 
+/// `DiskFormatter.Fat32Layout`: the geometry and FAT sizing `format_fat32` produces.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Fat32Layout {
+    pub heads: i64,
+    pub cylinders: i64,
+    pub sector_count: i64,
+    pub sectors_per_cluster: i64,
+    pub cluster_size: i64,
+    pub fat_size_sectors: i64,
+    pub data_sectors: i64,
+    pub total_data_clusters: i64,
+}
+
+/// `DiskFormatter.TryGetFat32Layout`: the layout of a blank disk (signatures erased first), used
+/// to plan what fits before anything is written.
+pub fn fat32_layout(size: u64) -> Option<Fat32Layout> {
+    if !is_supported_disk_size(size) {
+        return None;
+    }
+    let disk = i64::try_from(size).ok()?;
+    let heads = match disk {
+        d if d <= 528_482_304 => 16,
+        d if d <= 1_056_964_608 => 32,
+        d if d <= 2_113_929_216 => 64,
+        d if d > 4_227_858_432 => 255,
+        _ => 128,
+    };
+    // The partition table rebuilds geometry from the disk length, so cylinders are not capped.
+    let cylinders = disk / (63 * heads * 512);
+    let sector_count = 63 * (cylinders * heads - 1);
+    let sectors_per_cluster = match sector_count {
+        s if s <= 532_480 => 1,
+        s if s <= 16_777_216 => 8,
+        s if s <= 33_554_432 => 16,
+        s if s > 67_108_864 => 64,
+        _ => 32,
+    };
+    // DiscUtils' CalcFatSize: one 32-bit entry per cluster, rounded up to whole sectors.
+    let entries = (sector_count / sectors_per_cluster).unsigned_abs();
+    let fat_size_sectors = i64::try_from((entries * 32 / 8).div_ceil(512)).ok()?;
+    let data_sectors = sector_count - 32 - 2 * fat_size_sectors;
+    Some(Fat32Layout {
+        heads,
+        cylinders,
+        sector_count,
+        sectors_per_cluster,
+        cluster_size: sectors_per_cluster * 512,
+        fat_size_sectors,
+        data_sectors,
+        total_data_clusters: data_sectors / sectors_per_cluster,
+    })
+}
+
+/// `DiskFormatter.EraseSignatures`: zero the first and last MiB, removing the MBR, both GPT areas
+/// and filesystem signatures (DiscUtils rewrites only sector 0).
+pub fn erase_signatures<T: Write + Seek>(disk: &mut T, size: u64) -> Result<()> {
+    ensure!(
+        is_supported_disk_size(size),
+        "The selected disk is outside the supported 1 GiB to 1 TiB MBR/FAT32 size range."
+    );
+    const BLOCK: u64 = 1024 * 1024;
+    let zeros = vec![0u8; BLOCK as usize];
+    disk.seek(SeekFrom::Start(0))?;
+    disk.write_all(&zeros[..BLOCK.min(size) as usize])?;
+    if size > BLOCK {
+        let tail = BLOCK.max(size - BLOCK);
+        disk.seek(SeekFrom::Start(tail))?;
+        disk.write_all(&zeros[..BLOCK.min(size - tail) as usize])?;
+    }
+    disk.flush()?;
+    Ok(())
+}
+
 /// DiscUtils' `Geometry`: cylinders, heads per cylinder, sectors per track, bytes per sector.
 #[derive(Clone, Copy)]
 struct Geometry {

@@ -47,32 +47,58 @@ for content in ['', '[Paths]\nDefault = old\n', '; comment\r\n[Paths]\r\n  Defau
             add('launch', bytes=list(data), default=default)
 for data in [b'\xff', b'\xff\xfe\x00', b'\xfe\xff\xd8\x00', b'\xef\xbb\xbf\xff', b'\xc3\x28']:
     add('launch', bytes=list(data), default='Usb:\\test.xex')
+# The cleanup token arrives on standard input; a --token argument is no longer accepted.
+token = 'B'*32
 valid = ['prepare', '--device', '/dev/sdb', '--fingerprint', 'a'*64,
-         '--uid', '1000', '--gid', '1000', '--token', 'B'*32, '--workspace', '/workspace', '--cache', '/cache']
+         '--uid', '1000', '--gid', '1000', '--workspace', '/workspace', '--cache', '/cache']
 for args in [[], ['wipe'], ['prepare'], ['prepare', '--device'], valid,
-             [*valid, '--force', 'true'], [*valid, '--device', '/dev/sdc'],
-             [*valid, '--mount', '/run/badbuilder/1000/'+'B'*32],
-             ['finalize', *valid[1:]], ['finalize', *valid[1:], '--mount', '/run/badbuilder/1000/'+'B'*32]]:
-    add('helper', args=args)
-for key in ['--device', '--fingerprint', '--uid', '--gid', '--token', '--workspace', '--cache']:
+             [*valid, '--force', 'true'], [*valid, '--device', '/dev/sdc'], [*valid, '--token', token],
+             [*valid, '--mount', '/run/badbuilder/1000/'+token],
+             ['finalize', *valid[1:]], ['finalize', *valid[1:], '--mount', '/run/badbuilder/1000/'+token]]:
+    add('helper', args=args, token=token)
+for key in ['--device', '--fingerprint', '--uid', '--gid', '--workspace', '--cache']:
     for bad in ['', ' ', 'x', '0', '-1', '+1000', '4294967296', '/dev/sdb; touch /tmp/not-run']:
         args = valid[:]
         args[args.index(key)+1] = bad
-        add('helper', args=args)
+        add('helper', args=args, token=token)
+for bad in [None, '', ' ', 'x', 'B'*31, 'B'*33, 'g'*32, ' ' + 'B'*32, 'b'*32, 'é'*32, '0'*32]:
+    add('helper', args=valid, token=bad)
+    add('helper', args=['finalize', *valid[1:], '--mount', '/run/badbuilder/1000/'+token], token=bad)
 fixture = (root/'BadBuilder.Tests/LinuxDiskInventoryTests.cs').read_text()
 lsblk = fixture.split('private const string LsblkJson =')[1].split('"""')[1]
 findmnt = fixture.split('private const string FindmntJson =')[1].split('"""')[1]
 for mounts, swaps in itertools.product([findmnt, '{"filesystems":[]}', '{"filesystems":[{"source":"unmapped-root","target":"/"}]}'],
                                      ['Filename Type Size Used Priority\n', 'Filename Type Size Used Priority\n/dev/sdb1 partition 1 0 -2\n']):
     add('inventory', lsblk=lsblk, findmnt=mounts, swaps=swaps, protected=['/workspace'])
+# Identity: a disk needs a serial, a WWN or a stable /dev/disk/by-id name; filesystems sharing a
+# UUID (btrfs pools, RAID members) with a protected one are protected too.
+def node(name, kind='disk', **extra):
+    return {**dict(name=name, kname=name, path='/dev/' + name, type=kind, size=16_000_000_000,
+                   tran='usb', rm=False, hotplug=True, ro=False), **extra}
+synthetic = json.dumps({'blockdevices': [
+    node('sda', serial=None, wwn=None, model='No Id', children=[node('sda1', 'part', uuid='ABCD-1234', fstype='vfat', mountpoints=[None])]),
+    node('sdb', serial='S2', model='Pool', children=[node('sdb1', 'part', uuid='Shared-UUID', fstype='btrfs', mountpoints=[None])]),
+    node('sdc', serial='S3', model='Member', children=[node('sdc1', 'part', mduuid='md-1', fstype='linux_raid_member',
+                                                            children=[node('md0', 'raid1', mountpoints=['/srv/data'])])]),
+    node('sdd', serial='S4', model='Plain', rm=True, hotplug=False, tran=None, children=[node('sdd1', 'part', uuid='other')]),
+    node('sde', serial=' ', wwn='', model='Blank Id'),
+    dict(node('nvme0n1', serial='ROOT', model='Root'), tran='nvme', hotplug=False,
+         children=[node('nvme0n1p2', 'part', uuid='shared-uuid', fstype='btrfs', mountpoints=['/'])]),
+]})
+for stable in [None, {}, {'/dev/sda': 'usb-Generic_Flash_Disk-0:0'}, {'/dev/sda': '', '/dev/sde': 'usb-Port-0:0'},
+               {'/dev/sda': ' ', '/dev/sde': None}, {'/dev/sdb': 'usb-Pool-0:0', '/dev/sdd': 'usb-Plain-0:0'}]:
+    for protected in [[], ['/srv']]:
+        add('inventory', lsblk=synthetic, findmnt='{"filesystems":[{"source":"/dev/nvme0n1p2","target":"/"}]}',
+            swaps='Filename Type Size Used Priority\n', protected=protected, stable=stable)
+add('inventory', lsblk=lsblk, findmnt=findmnt, swaps='', protected=['/workspace'], stable={'/dev/sdb': 'usb-X-0:0', '/dev/sdc': 'usb-Y-0:0'})
 for disks in ['{}', '{"blockdevices":[]}', '{"blockdevices":null}', '{"blockdevices":[{}]}', 'bad', '{"blockdevices":[{"name":"x","size":"bad","rm":true}]}']:
     add('inventory', lsblk=disks, findmnt='{"filesystems":[]}', swaps='', protected=[])
 mount = '/run/badbuilder/1000/' + 'B'*32
 for value in ['', ' ', mount + '/', mount + '/x', '/run/badbuilder/1001/' + 'B'*32, '/run/badbuilder/1000/' + 'b'*32,
               'run/badbuilder/1000/' + 'B'*32, '/run/badbuilder/1000/../1000/' + 'B'*32, '/run/badbuilder/1000/' + 'C'*32]:
-    add('helper', args=['finalize', *valid[1:], '--mount', value])
-    add('helper', args=[*valid, '--mount', value])
-add('helper', args=['finalize', *valid[1:], '--mount', mount, '--mount', mount])
+    add('helper', args=['finalize', *valid[1:], '--mount', value], token=token)
+    add('helper', args=[*valid, '--mount', value], token=token)
+add('helper', args=['finalize', *valid[1:], '--mount', mount, '--mount', mount], token=token)
 # FAT32 formatting on sparse images: DiscUtils' geometry and cluster-size boundaries, and earlier
 # stick contents (the formatter keeps the boot code and reads its geometry from an old MBR or GPT).
 def mbr(entries, code=b''):
@@ -80,10 +106,11 @@ def mbr(entries, code=b''):
     sector[:len(code)] = code
     for index, (status, sh, ss, sc, kind, eh, es, ec, lba, length) in enumerate(entries):
         at = 446 + 16 * index
-        sector[at:at + 16] = bytes([status, sh, (ss & 0x3F) | ((sc >> 2) & 0xC0), sc & 0xFF, kind,
-                                    eh, (es & 0x3F) | ((ec >> 2) & 0xC0), ec & 0xFF])
+        sector[at:at + 8] = bytes([status, sh, (ss & 0x3F) | ((sc >> 2) & 0xC0), sc & 0xFF, kind,
+                                   eh, (es & 0x3F) | ((ec >> 2) & 0xC0), ec & 0xFF])
         sector[at + 8:at + 16] = lba.to_bytes(4, 'little') + length.to_bytes(4, 'little')
     sector[510:512] = b'\x55\xaa'
+    assert len(sector) == 512
     return sector.hex()
 GiB, MiB = 1024**3, 1024**2
 for size in [0, -1, GiB - 1, GiB, GiB + 1, GiB + 512, 2016*MiB, 2017*MiB, 4032*MiB, 4032*MiB + 512, 4*GiB,
@@ -102,6 +129,21 @@ for size in [GiB, 64*GiB]:
         add('format', size=size, seed=seed, mbr=old, gpt=offset)
 add('format', size=GiB, mbr='00'*511)
 add('format', size=GiB, gpt=131072)
+# The helper erases both ends of the stick before formatting: a GPT stick keeps no backup header.
+for size in [GiB, 64*GiB]:
+    for seed, old, offset in [(7, None, None), (None, gpt, 512), (3, mbr([(0x80, 1, 1, 0, 0x07, 254, 63, 1023, 2048, 100000)]), None)]:
+        add('format', size=size, seed=seed, mbr=old, gpt=offset, erase=True)
+add('format', size=GiB - 1, erase=True)
+add('format', size=GiB, erase=False)
+for size in [-1, 0, GiB - 1, GiB, GiB + 1, GiB + 512, 3*MiB + GiB, 64*GiB, (2**31 - 1) * 512, 2**31 * 512]:
+    add('erase', size=size, seed=5)
+add('erase', size=GiB, seed=None)
+add('erase', size=GiB)
+# The FAT32 layout BadBuilder checks staged files against.
+for size in [-1, 0, GiB - 1, GiB, GiB + 1, 528482304, 1056964608, 2113929216, 2113929217, 4227858432, 4227858433,
+             2016*MiB, 4*GiB, 8382535680, 8*GiB, 16*GiB, 33822351360, 64*GiB, 136899993600, 256*GiB,
+             (2**31 - 1) * 512, 2**31 * 512, 2**63 - 1]:
+    add('layout', size=size)
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import archive_inputs  # noqa: E402  (beside this file)
@@ -121,6 +163,15 @@ for name, path in [('tool', '<work>/bin'), ('tool', '<work>/other:<work>/bin'), 
                    ('tool', ':<work>/bin'), ('tool', '<work>/bin::'), ('tool', '<work>/dir'), ('x', '<work>/bin:<work>/only'),
                    ('<work>/bin/tool', None), ('<work>/missing/tool', '<work>/bin'), ('missing', '<work>/bin')]:
     add('which', name=name, path=path, files=tools)
+# A command must be executable and writable only by its owner; the first one found decides.
+executable = {'bin/tool': 0o755, 'other/tool': 0o755, 'only/x': 0o700}
+for modes in [executable, {**executable, 'bin/tool': 0o644}, {**executable, 'bin/tool': 0o775},
+              {**executable, 'bin/tool': 0o757}, {**executable, 'bin/tool': 0o100}, {**executable, 'bin/tool': 0o4755},
+              {**executable, 'dir': 0o777}]:
+    for name, path in [('tool', '<work>/bin'), ('tool', '<work>/bin:<work>/other'), ('tool', '<work>/other:<work>/bin'),
+                       ('tool', 'relative:<work>/bin'), ('tool', '.:<work>/other'), ('<work>/bin/tool', None),
+                       ('<work>/dir', None), ('x', '<work>/only')]:
+        add('which', name=name, path=path, files=tools, modes=modes)
 for text in [None, '', '1000', '01000', '+1000', '-1000', ' 1000', '1000 ', '1,000', '4294967295', '4294967296', '1e3', '١٠٠٠', '0']:
     for expected in [1000, 0, 4294967295]:
         add('sudo_id', text=text, expected=expected)

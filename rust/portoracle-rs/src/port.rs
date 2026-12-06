@@ -70,6 +70,32 @@ fn nullable_integer(root: &Value, name: &str, minimum: i64, maximum: i64) -> boo
                 .is_some_and(|number| (minimum..=maximum).contains(&number))
     })
 }
+fn optional_boolean(root: &Value, name: &str) -> bool {
+    root.get(name)
+        .is_none_or(|value| value.is_null() || value.is_boolean())
+}
+fn optional_string_map(root: &Value, name: &str) -> bool {
+    root.get(name).is_none_or(|map| {
+        map.is_null()
+            || map
+                .as_object()
+                .is_some_and(|map| map.values().all(|v| v.is_string() || v.is_null()))
+    })
+}
+/// File modes for staged files, keyed by a path `valid_files` would accept.
+fn optional_modes(root: &Value, name: &str) -> bool {
+    root.get(name).is_none_or(|map| {
+        map.is_null()
+            || map.as_object().is_some_and(|map| {
+                map.iter().all(|(path, mode)| {
+                    !path.is_empty()
+                        && !path.starts_with('/')
+                        && !path.split('/').any(|part| matches!(part, "" | "." | ".."))
+                        && mode.as_i64().is_some_and(|mode| (0..=4095).contains(&mode))
+                })
+            })
+    })
+}
 fn optional_int(root: &Value, name: &str) -> Option<i64> {
     root.get(name).and_then(Value::as_i64)
 }
@@ -128,6 +154,9 @@ fn valid_install_settings(root: &Value) -> bool {
             .as_i64()
             .is_some_and(|capacity| capacity >= 0)
         && root.get("execute").is_some_and(Value::is_boolean)
+        && string_field(root, "mount", true)
+        && optional(root, "mount")
+            .is_none_or(|mount| matches!(mount, "mounted" | "unmounted" | "lost"))
 }
 fn rfc3339(value: Option<&str>) -> Option<chrono::DateTime<chrono::Utc>> {
     value
@@ -155,8 +184,9 @@ fn valid(root: &Value) -> bool {
                 .iter()
                 .all(|name| string_field(root, name, false))
                 && array_field(root, "protected")
+                && optional_string_map(root, "stable")
         }
-        "helper" => array_field(root, "args"),
+        "helper" => array_field(root, "args") && string_field(root, "token", true),
         "archive" => {
             string_field(root, "mode", false)
                 && matches!(
@@ -261,6 +291,7 @@ fn valid(root: &Value) -> bool {
             string_field(root, "name", false)
                 && string_field(root, "path", true)
                 && root.get("files").is_some_and(valid_files)
+                && optional_modes(root, "modes")
         }
         "sudo_id" => {
             string_field(root, "text", true)
@@ -291,9 +322,15 @@ fn valid(root: &Value) -> bool {
                             })
                     })
         }
+        "erase" => {
+            integer_field(root, "size", true)
+                && nullable_integer(root, "seed", 0, i64::from(i32::MAX))
+        }
+        "layout" => integer_field(root, "size", true),
         "format" => {
             integer_field(root, "size", true)
                 && nullable_integer(root, "seed", 0, i64::from(i32::MAX))
+                && optional_boolean(root, "erase")
                 && nullable_integer(root, "gpt", 0, PREFILL_BYTES as i64 - 8)
                 && string_field(root, "mbr", true)
                 && optional(root, "mbr").is_none_or(|mbr| {
@@ -416,11 +453,19 @@ pub fn execute(input: Option<String>) -> Result<String, String> {
         }
         "inventory" => {
             let exception = inventory_exception(&root);
+            // Stable /dev/disk/by-id names come from the input instead of the running system.
+            let stable = |path: &str| {
+                root.get("stable")
+                    .and_then(|map| map.get(path))
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+            };
             disks::inventory::parse(
                 string(&root, "lsblk"),
                 string(&root, "findmnt"),
                 string(&root, "swaps"),
                 &strings(&root, "protected"),
+                &stable,
             )
             .map_or_else(
                 |_| error(exception),
@@ -448,28 +493,29 @@ pub fn execute(input: Option<String>) -> Result<String, String> {
                 },
             )
         }
-        "helper" => disks::parse_helper_request(&strings(&root, "args")).map_or_else(
-            |_| error("System.ArgumentException"),
-            |request| {
-                text(
-                    &[
-                        request.operation,
-                        request.device,
-                        request.fingerprint,
-                        request.uid.to_string(),
-                        request.gid.to_string(),
-                        request.token,
-                        request
-                            .mount
-                            .map(|path| path.to_string_lossy().into_owned())
-                            .unwrap_or_default(),
-                        request.workspace.to_string_lossy().into_owned(),
-                        request.cache.to_string_lossy().into_owned(),
-                    ]
-                    .join("|"),
-                )
-            },
-        ),
+        "helper" => disks::parse_helper_request(&strings(&root, "args"), optional(&root, "token"))
+            .map_or_else(
+                |_| error("System.ArgumentException"),
+                |request| {
+                    text(
+                        &[
+                            request.operation,
+                            request.device,
+                            request.fingerprint,
+                            request.uid.to_string(),
+                            request.gid.to_string(),
+                            request.token,
+                            request
+                                .mount
+                                .map(|path| path.to_string_lossy().into_owned())
+                                .unwrap_or_default(),
+                            request.workspace.to_string_lossy().into_owned(),
+                            request.cache.to_string_lossy().into_owned(),
+                        ]
+                        .join("|"),
+                    )
+                },
+            ),
         "launch" => {
             let bytes: Vec<u8> = root["bytes"]
                 .as_array()
@@ -699,7 +745,32 @@ pub fn execute(input: Option<String>) -> Result<String, String> {
             optional_int(&root, "seed"),
             optional(&root, "mbr"),
             optional_int(&root, "gpt"),
+            root.get("erase")
+                .is_some_and(|erase| erase == &Value::Bool(true)),
         ),
+        "erase" => erase_image(
+            root["size"].as_i64().unwrap_or_default(),
+            optional_int(&root, "seed"),
+        ),
+        "layout" => u64::try_from(root["size"].as_i64().unwrap_or(-1))
+            .ok()
+            .and_then(disks::formatter::fat32_layout)
+            .map_or_else(
+                || "bool:False".into(),
+                |l| {
+                    text(&format!(
+                        "{},{},{},{},{},{},{},{}",
+                        l.heads,
+                        l.cylinders,
+                        l.sector_count,
+                        l.sectors_per_cluster,
+                        l.cluster_size,
+                        l.fat_size_sectors,
+                        l.data_sectors,
+                        l.total_data_clusters
+                    ))
+                },
+            ),
         _ => "invalid-input".into(),
     })
 }
@@ -806,7 +877,19 @@ fn run_install<'a>(
         if root["execute"].as_bool().unwrap_or_default() {
             let target = work.path().join("target");
             std::fs::create_dir_all(&target)?;
-            if install::execute(&plan, &target).is_err() {
+            // The target is a plain folder standing in for the mounted stick; "lost" unmounts it
+            // after the first check, as an automounter can mid-copy.
+            let mount = optional(root, "mount");
+            let checks = std::cell::Cell::new(0);
+            let is_mounted = |_: &std::path::Path| match mount {
+                Some("unmounted") => false,
+                Some("lost") => {
+                    checks.set(checks.get() + 1);
+                    checks.get() == 1
+                }
+                _ => true,
+            };
+            if install::execute_with(&plan, &target, &is_mounted).is_err() {
                 return Ok("error:execute".into());
             }
             lines.push("--".into());
@@ -958,6 +1041,21 @@ fn which_operation(root: &Value) -> String {
         let work = tempfile::Builder::new().prefix("portoracle-").tempdir()?;
         let base = work.path().to_string_lossy().into_owned();
         write_files(work.path(), &root["files"], work.path())?;
+        if let Some(modes) = root.get("modes").and_then(Value::as_object) {
+            use std::os::unix::fs::PermissionsExt;
+            for (path, mode) in modes {
+                let mode = u32::try_from(mode.as_i64().unwrap_or_default())?;
+                if let Err(failure) = std::fs::set_permissions(
+                    work.path().join(path),
+                    std::fs::Permissions::from_mode(mode),
+                ) {
+                    return Ok(error(match failure.kind() {
+                        std::io::ErrorKind::NotFound => "System.IO.FileNotFoundException",
+                        _ => "System.IO.IOException",
+                    }));
+                }
+            }
+        }
         let path = optional(root, "path")
             .map(|path| std::ffi::OsString::from(path.replace("<work>", &base)));
         let name = string(root, "name").replace("<work>", &base);
@@ -1275,7 +1373,50 @@ fn describe_tree(root: &std::path::Path) -> anyhow::Result<String> {
 }
 
 /// Formats a sparse image and returns the metadata sectors a console reads, as the C# adapter does.
-fn format_image(size: i64, seed: Option<i64>, mbr: Option<&str>, gpt: Option<i64>) -> String {
+/// Fills both ends of a sparse image with earlier contents, erases the signatures and returns
+/// digests of both ends, so a difference in what is cleared shows up.
+fn erase_image(size: i64, seed: Option<i64>) -> String {
+    const WINDOW: u64 = 3 * 1024 * 1024;
+    let Some(size) = u64::try_from(size)
+        .ok()
+        .filter(|size| disks::formatter::is_supported_disk_size(*size))
+    else {
+        return error("BadBuilder.Services.Disks.DiskSafetyException");
+    };
+    let run = || -> anyhow::Result<String> {
+        let mut file = tempfile::tempfile()?;
+        file.set_len(size)?;
+        let window = WINDOW.min(size);
+        let seed = seed.unwrap_or(1);
+        let previous: Vec<u8> = (0..window as i64)
+            .map(|index| ((index * 167 + seed * 31 + (index >> 9)) & 0xff) as u8)
+            .collect();
+        file.write_all(&previous)?;
+        file.seek(SeekFrom::Start(size - window))?;
+        file.write_all(&previous)?;
+        disks::formatter::erase_signatures(&mut file, size)?;
+        let mut head = vec![0u8; window as usize];
+        let mut tail = vec![0u8; window as usize];
+        file.seek(SeekFrom::Start(0))?;
+        file.read_exact(&mut head)?;
+        file.seek(SeekFrom::Start(size - window))?;
+        file.read_exact(&mut tail)?;
+        Ok(format!(
+            "erase:{}:{}",
+            hex::encode_upper(Sha256::digest(&head)),
+            hex::encode_upper(Sha256::digest(&tail))
+        ))
+    };
+    run().unwrap_or_else(|_| error("System.IO.IOException"))
+}
+
+fn format_image(
+    size: i64,
+    seed: Option<i64>,
+    mbr: Option<&str>,
+    gpt: Option<i64>,
+    erase: bool,
+) -> String {
     let supported = u64::try_from(size).is_ok_and(disks::formatter::is_supported_disk_size);
     let run = || -> anyhow::Result<String> {
         let mut file = tempfile::tempfile()?;
@@ -1296,6 +1437,9 @@ fn format_image(size: i64, seed: Option<i64>, mbr: Option<&str>, gpt: Option<i64
             }
             file.write_all(&previous)?;
             file.seek(SeekFrom::Start(0))?;
+        }
+        if erase {
+            disks::formatter::erase_signatures(&mut file, u64::try_from(size).unwrap_or_default())?;
         }
         disks::formatter::format_fat32(&mut file, u64::try_from(size).unwrap_or_default())?;
         describe_image(&mut file)

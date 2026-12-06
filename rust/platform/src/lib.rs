@@ -84,7 +84,11 @@ pub fn finalize(target: &PreparedTarget) -> Result<FinalizeResult> {
 }
 pub fn helper_entry(args: &[String]) -> i32 {
     let result = (|| -> Result<HelperResponse> {
-        let request = parse_helper_request(args)?;
+        // The cleanup token arrives on standard input so other users cannot read it from the
+        // process list.
+        let mut token = String::new();
+        std::io::stdin().read_line(&mut token)?;
+        let request = parse_helper_request(args, Some(token.trim()))?;
         #[cfg(target_os = "linux")]
         {
             linux::execute_helper(&request)
@@ -119,6 +123,7 @@ pub fn helper_entry(args: &[String]) -> i32 {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct HelperResponse {
+    #[serde(default)]
     pub success: bool,
     pub mount_root: Option<PathBuf>,
     #[serde(default)]

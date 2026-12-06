@@ -22,6 +22,8 @@ pub struct LinuxBlockNode {
     pub read_only: bool,
     pub file_system: Option<String>,
     pub label: Option<String>,
+    pub uuid: Option<String>,
+    pub md_uuid: Option<String>,
     pub mount_points: Vec<String>,
     pub parent: Option<usize>,
     pub children: Vec<usize>,
@@ -96,6 +98,8 @@ fn parse_node(v: &Value, parent: Option<usize>, nodes: &mut Vec<LinuxBlockNode>)
         read_only: boolean(v, "ro"),
         file_system: string(v, "fstype"),
         label: string(v, "label"),
+        uuid: string(v, "uuid"),
+        md_uuid: string(v, "mduuid"),
         mount_points,
         parent,
         children: vec![],
@@ -142,10 +146,8 @@ fn protected_mounts(v: &Value, paths: &[String], result: &mut Vec<String>) -> Re
     if let Some(filesystems) = v.as_array() {
         for fs in filesystems {
             if let (Some(source), Some(target)) = (string(fs, "source"), string(fs, "target"))
-                && let Ok(target) = crate::paths::full_path(Path::new(&target))
-                && paths
-                    .iter()
-                    .any(|p| at_or_below(p, &target.to_string_lossy()))
+                && let Some(target) = crate::paths::resolve_real_path(&target)
+                && paths.iter().any(|p| at_or_below(p, &target))
             {
                 result.push(source);
             }
@@ -156,11 +158,13 @@ fn protected_mounts(v: &Value, paths: &[String], result: &mut Vec<String>) -> Re
     }
     Ok(())
 }
+/// `LinuxDiskInventory.Parse`. `stable_id` names a disk from /dev/disk/by-id.
 pub fn parse(
     lsblk: &str,
     findmnt: &str,
     swaps: &str,
     protected_paths: &[String],
+    stable_id: &dyn Fn(&str) -> Option<String>,
 ) -> Result<LinuxInventory> {
     let mut nodes = parse_lsblk(lsblk)?;
     let mut by_name = HashMap::new();
@@ -191,55 +195,92 @@ pub fn parse(
         }
         by_device.insert(n.name.clone(), i);
     }
-    let mut paths = Vec::new();
+    // Every protected path with its links followed, once each.
+    let mut paths: Vec<String> = Vec::new();
     for path in
         protected_paths
             .iter()
             .map(String::as_str)
             .chain(["/", "/boot", "/boot/efi", "/home"])
     {
-        if !path.trim().is_empty() {
-            paths.push(
-                crate::paths::full_path(Path::new(path))?
-                    .to_string_lossy()
-                    .into_owned(),
-            );
+        if let Some(real) = crate::paths::resolve_real_path(path)
+            && !paths.contains(&real)
+        {
+            paths.push(real);
         }
     }
     let mounts: Value =
         serde_json::from_str(findmnt).context("findmnt returned malformed JSON.")?;
     let mut sources = vec![];
-    if let Some(fs) = mounts.get("filesystems") {
-        protected_mounts(fs, &paths, &mut sources)?;
+    let Some(fs) = mounts.get("filesystems").filter(|fs| fs.is_array()) else {
+        bail!("findmnt JSON does not contain a filesystems array.");
+    };
+    protected_mounts(fs, &paths, &mut sources)?;
+    let mut protected = HashSet::new();
+    let mut protected_uuids: HashSet<String> = HashSet::new();
+    // mdraid reports MD_UUID on the members while the mounted device is the array above them.
+    let add_uuids = |index: usize, uuids: &mut HashSet<String>| {
+        let mut current = Some(index);
+        while let Some(i) = current {
+            for uuid in [&nodes[i].uuid, &nodes[i].md_uuid].into_iter().flatten() {
+                if !uuid.trim().is_empty() {
+                    uuids.insert(uuid.to_lowercase());
+                }
+            }
+            current = nodes[i].parent;
+        }
+    };
+    let (mut swap_sources, mut mount_sources) = (Vec::new(), Vec::new());
+    for source in sources {
+        let source = source.split('[').next().unwrap_or(&source).to_owned();
+        mount_sources.push(source);
     }
     for line in swaps.lines().skip(1) {
         if let Some(source) = line.split_whitespace().next()
             && source.starts_with("/dev/")
         {
-            sources.push(source.into());
+            swap_sources.push(source.split('[').next().unwrap_or(source).to_owned());
         }
     }
-    let mut protected = HashSet::new();
-    for source in sources {
-        let source = source.split('[').next().unwrap_or(&source);
-        if let Some(&i) = by_device.get(source) {
+    for source in mount_sources {
+        if let Some(&i) = by_device.get(&source) {
             protected.insert(whole_disk(&nodes, i)?);
+            add_uuids(i, &mut protected_uuids);
         }
     }
     for (i, node) in nodes.iter().enumerate() {
         let protects_mount = node.mount_points.iter().any(|target| {
-            crate::paths::full_path(Path::new(target)).is_ok_and(|target| {
-                paths
-                    .iter()
-                    .any(|p| at_or_below(p, &target.to_string_lossy()))
-            })
+            crate::paths::resolve_real_path(target)
+                .is_some_and(|target| paths.iter().any(|p| at_or_below(p, &target)))
         });
-        if protects_mount
-            || node
-                .file_system
-                .as_deref()
-                .is_some_and(|s| s.eq_ignore_ascii_case("swap"))
+        if protects_mount {
+            protected.insert(whole_disk(&nodes, i)?);
+            add_uuids(i, &mut protected_uuids);
+        }
+    }
+    for source in swap_sources {
+        if let Some(&i) = by_device.get(&source) {
+            protected.insert(whole_disk(&nodes, i)?);
+            add_uuids(i, &mut protected_uuids);
+        }
+    }
+    for (i, node) in nodes.iter().enumerate() {
+        if node
+            .file_system
+            .as_deref()
+            .is_some_and(|s| s.eq_ignore_ascii_case("swap"))
         {
+            protected.insert(whole_disk(&nodes, i)?);
+            add_uuids(i, &mut protected_uuids);
+        }
+    }
+    // Multi-device filesystems (btrfs, mdraid) expose the same UUID on every member.
+    for (i, node) in nodes.iter().enumerate() {
+        let shares = [&node.uuid, &node.md_uuid]
+            .into_iter()
+            .flatten()
+            .any(|uuid| !uuid.trim().is_empty() && protected_uuids.contains(&uuid.to_lowercase()));
+        if shares {
             protected.insert(whole_disk(&nodes, i)?);
         }
     }
@@ -249,13 +290,21 @@ pub fn parse(
             .transport
             .as_deref()
             .is_some_and(|s| s.eq_ignore_ascii_case("usb"))
-            || disk.removable
-            || disk.hot_plug;
+            // HOTPLUG is set on many internal SATA ports, so it is not evidence of a removable
+            // device.
+            || disk.removable;
         if !external
             || disk.read_only
             || !formatter::is_supported_disk_size(disk.size)
             || protected.contains(&i)
         {
+            continue;
+        }
+        let stable = stable_id(&disk.path);
+        let blank = |value: &Option<String>| value.as_deref().is_none_or(|v| v.trim().is_empty());
+        if blank(&disk.serial) && blank(&disk.wwn) && blank(&stable) {
+            // Two identical sticks without a hardware or by-id name are indistinguishable, so a
+            // swap after confirmation could not be detected.
             continue;
         }
         let identity = DiskIdentity::create(
@@ -265,7 +314,7 @@ pub fn parse(
             disk.wwn.as_deref(),
             disk.size,
             disk.transport.as_deref(),
-            None,
+            stable.as_deref(),
         )?;
         let mut volumes = vec![];
         let mut pending: Vec<usize> = disk.children.iter().rev().copied().collect();
@@ -310,6 +359,7 @@ mod tests {
             r#"{"filesystems":[{"source":"/dev/sda2","target":"/","children":[{"source":"/dev/sda2[/home]","target":"/home"}]}]}"#,
             "Filename Type Size Used Priority\n",
             &["/workspace".into()],
+            &|_| None,
         )?;
         assert_eq!(inv.eligible_disks.len(), 1);
         let disk = &inv.eligible_disks[0];
@@ -325,23 +375,54 @@ mod tests {
             r#"{"filesystems":[{"source":"unmapped-root","target":"/"}]}"#,
             "Filename Type Size Used Priority\n/dev/sdb1 partition 1 0 -2\n",
             &[],
+            &|_| None,
         )?;
         assert!(inv.eligible_disks.is_empty());
         Ok(())
     }
     #[test]
     fn malformed_inventory_fails_closed() {
-        assert!(parse("{}", "{}", "", &[]).is_err());
-        assert!(parse(LSBLK, "invalid", "", &[]).is_err());
+        assert!(parse("{}", "{}", "", &[], &|_| None).is_err());
+        assert!(parse(LSBLK, "invalid", "", &[], &|_| None).is_err());
     }
     #[test]
     #[cfg(unix)]
     fn protects_flat_parent_ancestry() -> Result<()> {
-        let json = r#"{"blockdevices":[{"name":"sdb","type":"disk","size":"2000000000","tran":"usb","rm":"1"},{"name":"sdb1","pkname":"sdb","type":"part","mountpoints":["/work"]}]}"#;
+        let json = r#"{"blockdevices":[{"name":"sdb","type":"disk","size":"2000000000","tran":"usb","rm":"1","serial":"S"},{"name":"sdb1","pkname":"sdb","type":"part","mountpoints":["/work"]}]}"#;
         assert!(
-            parse(json, "{}", "", &["/work/project".into()])?
+            parse(
+                json,
+                r#"{"filesystems":[]}"#,
+                "",
+                &["/work/project".into()],
+                &|_| None
+            )?
+            .eligible_disks
+            .is_empty()
+        );
+        Ok(())
+    }
+    #[test]
+    fn needs_an_identity_and_protects_every_member_of_a_shared_uuid() -> Result<()> {
+        let json = r#"{"blockdevices":[
+            {"name":"sdb","path":"/dev/sdb","type":"disk","size":"2000000000","tran":"usb","rm":"1"},
+            {"name":"sdc","path":"/dev/sdc","type":"disk","size":"2000000000","tran":"usb","rm":"1","serial":"C",
+             "children":[{"name":"sdc1","path":"/dev/sdc1","type":"part","uuid":"POOL"}]},
+            {"name":"sdd","path":"/dev/sdd","type":"disk","size":"2000000000","tran":"usb","rm":"1","serial":"D",
+             "children":[{"name":"sdd1","path":"/dev/sdd1","type":"part","uuid":"pool","mountpoints":["/"]}]},
+            {"name":"sde","path":"/dev/sde","type":"disk","size":"2000000000","hotplug":"1","serial":"E"}]}"#;
+        let found = |stable: &dyn Fn(&str) -> Option<String>| -> Result<Vec<String>> {
+            Ok(parse(json, r#"{"filesystems":[]}"#, "", &[], stable)?
                 .eligible_disks
-                .is_empty()
+                .iter()
+                .map(|disk| disk.device_path().to_owned())
+                .collect())
+        };
+        // sdb has no serial, WWN or by-id name; sdc shares the root pool's UUID; sde is only hot-plug.
+        assert!(found(&|_| None)?.is_empty());
+        assert_eq!(
+            found(&|path| (path == "/dev/sdb").then(|| "usb-Stick".into()))?,
+            ["/dev/sdb"]
         );
         Ok(())
     }

@@ -74,6 +74,7 @@ dependencies = [
  "fs2",
  "fscommon",
  "hex",
+ "libc",
  "lzma-rust2 0.26.0",
  "rars",
  "reqwest",

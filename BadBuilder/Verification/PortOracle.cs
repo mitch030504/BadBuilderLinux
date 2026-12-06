@@ -62,8 +62,8 @@ public static class PortOracle
                 IntegerField(root, "size", wide: true),
             "inventory" => StringField(root, "lsblk", nullable: false) &&
                 StringField(root, "findmnt", nullable: false) && StringField(root, "swaps", nullable: false) &&
-                StringArray(root, "protected"),
-            "helper" => StringArray(root, "args"),
+                StringArray(root, "protected") && OptionalStringMap(root, "stable"),
+            "helper" => StringArray(root, "args") && StringField(root, "token", nullable: true),
             "archive" => StringField(root, "mode", nullable: false) &&
                 root.GetProperty("mode").GetString() is "extract" or "twice" or "entries" or "entries_root" &&
                 StringField(root, "id", nullable: false) && StringField(root, "bytes", nullable: false) &&
@@ -104,7 +104,7 @@ public static class PortOracle
                 approve.EnumerateArray().All(answer => answer.ValueKind is JsonValueKind.True or JsonValueKind.False),
             "cache_root" => StringField(root, "xdg", nullable: true) && StringField(root, "home", nullable: true),
             "which" => StringField(root, "name", nullable: false) && StringField(root, "path", nullable: true) &&
-                root.TryGetProperty("files", out JsonElement whichFiles) && ValidFiles(whichFiles),
+                root.TryGetProperty("files", out JsonElement whichFiles) && ValidFiles(whichFiles) && OptionalModes(root, "modes"),
             "sudo_id" => StringField(root, "text", nullable: true) && IntegerField(root, "expected", wide: true) &&
                 root.GetProperty("expected").GetInt64() is >= 0 and <= uint.MaxValue,
             "run_root" => StringField(root, "name", nullable: false),
@@ -115,7 +115,10 @@ public static class PortOracle
                 responses.GetArrayLength() <= 64 && responses.EnumerateArray().All(response => response.ValueKind == JsonValueKind.Object &&
                     StringField(response, "head", nullable: false) && StringField(response, "body", nullable: false) &&
                     response.GetProperty("body").GetString()!.Length % 2 == 0 && response.GetProperty("body").GetString()!.All(Uri.IsHexDigit)),
+            "erase" => IntegerField(root, "size", wide: true) && NullableInteger(root, "seed", 0, int.MaxValue),
+            "layout" => IntegerField(root, "size", wide: true),
             "format" => IntegerField(root, "size", wide: true) && NullableInteger(root, "seed", 0, int.MaxValue) &&
+                OptionalBoolean(root, "erase") &&
                 NullableInteger(root, "gpt", 0, PrefillBytes - 8) && StringField(root, "mbr", nullable: true) &&
                 (!root.TryGetProperty("mbr", out JsonElement mbr) || mbr.ValueKind == JsonValueKind.Null ||
                     mbr.GetString()!.Length == 1024 && mbr.GetString()!.All(Uri.IsHexDigit)),
@@ -161,14 +164,18 @@ public static class PortOracle
             }
             case "inventory":
             {
-                LinuxInventory inventory = LinuxDiskInventory.Parse(Required("lsblk"), Required("findmnt"), Required("swaps"), Strings("protected"));
+                // Stable /dev/disk/by-id names come from the input instead of the running system.
+                Func<string, string?>? stable = root.TryGetProperty("stable", out JsonElement map) && map.ValueKind == JsonValueKind.Object
+                    ? path => map.TryGetProperty(path, out JsonElement id) && id.ValueKind == JsonValueKind.String ? id.GetString() : null
+                    : null;
+                LinuxInventory inventory = LinuxDiskInventory.Parse(Required("lsblk"), Required("findmnt"), Required("swaps"), Strings("protected"), stable);
                 return Text(string.Join('\n', inventory.EligibleDisks.Select(disk =>
                     disk.DevicePath + "#" + disk.Identity.Fingerprint + "#" +
                     string.Join(',', disk.Volumes.SelectMany(volume => volume.MountPoints)))));
             }
             case "helper":
             {
-                HelperRequest request = LinuxDiskHelper.ParseRequest(Strings("args"));
+                HelperRequest request = LinuxDiskHelper.ParseRequest(Strings("args"), Value("token"));
                 return Text(string.Join('|', request.Operation, request.Device, request.Fingerprint,
                     request.Uid.ToString(CultureInfo.InvariantCulture), request.Gid.ToString(CultureInfo.InvariantCulture),
                     request.Token, request.Mount, request.Workspace, request.Cache));
@@ -270,6 +277,12 @@ public static class PortOracle
                 try
                 {
                     WriteFiles(work, root.GetProperty("files"), work);
+                    if (!OperatingSystem.IsWindows() &&
+                        root.TryGetProperty("modes", out JsonElement modes) && modes.ValueKind == JsonValueKind.Object)
+                    {
+                        foreach (JsonProperty mode in modes.EnumerateObject())
+                            File.SetUnixFileMode(Path.Combine(work, mode.Name), (UnixFileMode)mode.Value.GetInt32());
+                    }
                     Environment.SetEnvironmentVariable("PATH", Value("path")?.Replace("<work>", work, StringComparison.Ordinal));
                     string found = ProcessRunner.RequireExecutable(Required("name").Replace("<work>", work, StringComparison.Ordinal));
                     return Text(Masked(found.Replace(work, "<work>", StringComparison.Ordinal)));
@@ -306,7 +319,18 @@ public static class PortOracle
                 }
             }
             case "format":
-                return FormatImage(root.GetProperty("size").GetInt64(), OptionalInt(root, "seed"), Value("mbr"), OptionalInt(root, "gpt"));
+                return FormatImage(root.GetProperty("size").GetInt64(), OptionalInt(root, "seed"), Value("mbr"), OptionalInt(root, "gpt"),
+                    root.TryGetProperty("erase", out JsonElement erase) && erase.ValueKind == JsonValueKind.True);
+            case "erase":
+                return EraseImage(root.GetProperty("size").GetInt64(), OptionalInt(root, "seed"));
+            case "layout":
+                return DiskFormatter.TryGetFat32Layout(root.GetProperty("size").GetInt64(), out DiskFormatter.Fat32Layout layout)
+                    ? Text(string.Join(',',
+                        layout.Heads.ToString(CultureInfo.InvariantCulture), layout.Cylinders.ToString(CultureInfo.InvariantCulture),
+                        layout.SectorCount.ToString(CultureInfo.InvariantCulture), layout.SectorsPerCluster.ToString(CultureInfo.InvariantCulture),
+                        layout.ClusterSize.ToString(CultureInfo.InvariantCulture), layout.FatSizeSectors.ToString(CultureInfo.InvariantCulture),
+                        layout.DataSectors.ToString(CultureInfo.InvariantCulture), layout.TotalDataClusters.ToString(CultureInfo.InvariantCulture)))
+                    : "bool:False";
             default: return "invalid-input";
         }
     }
@@ -406,7 +430,17 @@ public static class PortOracle
                 Directory.CreateDirectory(target);
                 try
                 {
-                    InstallService.ExecuteAsync(plan, target, CancellationToken.None).GetAwaiter().GetResult();
+                    // The target is a plain folder standing in for the mounted stick; "lost" unmounts
+                    // it after the first check, as an automounter can mid-copy.
+                    string? mount = root.TryGetProperty("mount", out JsonElement mountValue) ? mountValue.GetString() : null;
+                    int checks = 0;
+                    bool IsMounted(string _) => mount switch
+                    {
+                        "unmounted" => false,
+                        "lost" => ++checks == 1,
+                        _ => true,
+                    };
+                    InstallService.ExecuteAsync(plan, target, IsMounted, CancellationToken.None).GetAwaiter().GetResult();
                 }
                 catch (Exception)
                 {
@@ -676,7 +710,10 @@ public static class PortOracle
 
     private static bool ValidInstallSettings(JsonElement root) =>
         root.TryGetProperty("extra", out JsonElement extra) && ValidOperations(extra) &&
-        IntegerField(root, "capacity", wide: true) && root.GetProperty("capacity").GetInt64() >= 0 && BooleanField(root, "execute");
+        IntegerField(root, "capacity", wide: true) && root.GetProperty("capacity").GetInt64() >= 0 && BooleanField(root, "execute") &&
+        StringField(root, "mount", nullable: true) &&
+        (!root.TryGetProperty("mount", out JsonElement mount) || mount.ValueKind == JsonValueKind.Null ||
+            mount.GetString() is "mounted" or "unmounted" or "lost");
 
     private static bool ValidOperations(JsonElement operations) =>
         operations.ValueKind == JsonValueKind.Array && operations.EnumerateArray().All(operation =>
@@ -712,7 +749,7 @@ public static class PortOracle
 
     // Formats a sparse image and returns the metadata sectors a console reads, so any geometry
     // difference between formatters shows up as differing bytes.
-    private static string FormatImage(long size, int? seed, string? mbr, int? gpt)
+    private static string FormatImage(long size, int? seed, string? mbr, int? gpt, bool erase)
     {
         string temporary = Path.GetTempFileName();
         try
@@ -734,8 +771,48 @@ public static class PortOracle
                 stream.Write(previous);
                 stream.Position = 0;
             }
+            if (erase)
+                DiskFormatter.EraseSignatures(stream, size);
             DiskFormatter.FormatFat32(stream, size);
             return "format:" + DescribeImage(stream);
+        }
+        finally
+        {
+            File.Delete(temporary);
+        }
+    }
+
+    // Fills both ends of a sparse image with earlier contents, erases the signatures and returns
+    // digests of both ends, so a difference in what is cleared shows up.
+    private static string EraseImage(long size, int? seed)
+    {
+        const int Window = 3 * 1024 * 1024;
+        string temporary = Path.GetTempFileName();
+        try
+        {
+            using FileStream stream = new(temporary, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+            long window = 0;
+            if (DiskFormatter.IsSupportedDiskSize(size))
+            {
+                stream.SetLength(size);
+                window = Math.Min(Window, size);
+                byte[] previous = new byte[window];
+                int value = seed ?? 1;
+                for (int index = 0; index < previous.Length; index++)
+                    previous[index] = (byte)((index * 167 + value * 31 + (index >> 9)) & 0xFF);
+                stream.Position = 0;
+                stream.Write(previous);
+                stream.Position = size - window;
+                stream.Write(previous);
+            }
+            DiskFormatter.EraseSignatures(stream, size);
+            byte[] head = new byte[window];
+            byte[] tail = new byte[window];
+            stream.Position = 0;
+            stream.ReadExactly(head);
+            stream.Position = size - window;
+            stream.ReadExactly(tail);
+            return "erase:" + Convert.ToHexString(SHA256.HashData(head)) + ":" + Convert.ToHexString(SHA256.HashData(tail));
         }
         finally
         {
@@ -825,6 +902,22 @@ public static class PortOracle
     private static bool NullableInteger(JsonElement root, string name, int minimum, int maximum) =>
         !root.TryGetProperty(name, out JsonElement value) || value.ValueKind == JsonValueKind.Null ||
         value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out int number) && number >= minimum && number <= maximum;
+
+    private static bool OptionalBoolean(JsonElement root, string name) =>
+        !root.TryGetProperty(name, out JsonElement value) || value.ValueKind is JsonValueKind.Null or JsonValueKind.True or JsonValueKind.False;
+
+    private static bool OptionalStringMap(JsonElement root, string name) =>
+        !root.TryGetProperty(name, out JsonElement map) || map.ValueKind == JsonValueKind.Null ||
+        map.ValueKind == JsonValueKind.Object &&
+        map.EnumerateObject().All(item => item.Value.ValueKind is JsonValueKind.String or JsonValueKind.Null);
+
+    // File modes for staged files, keyed by a path that ValidFiles would accept.
+    private static bool OptionalModes(JsonElement root, string name) =>
+        !root.TryGetProperty(name, out JsonElement map) || map.ValueKind == JsonValueKind.Null ||
+        map.ValueKind == JsonValueKind.Object && map.EnumerateObject().All(item =>
+            item.Name.Length > 0 && !Path.IsPathRooted(item.Name) &&
+            !item.Name.Split('/').Any(part => part is "" or "." or "..") &&
+            item.Value.ValueKind == JsonValueKind.Number && item.Value.TryGetInt32(out int mode) && mode is >= 0 and <= 4095);
 
     private static bool BooleanField(JsonElement root, string name) =>
         root.TryGetProperty(name, out JsonElement value) && value.ValueKind is JsonValueKind.True or JsonValueKind.False;

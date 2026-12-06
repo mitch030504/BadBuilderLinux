@@ -206,7 +206,9 @@ internal static class LinuxDiskEnumerator
     internal static readonly string[] LsblkArguments =
     [
         "--json", "--bytes", "--paths",
-        "--output", "NAME,KNAME,PATH,PKNAME,TYPE,SIZE,MODEL,SERIAL,WWN,TRAN,RM,HOTPLUG,RO,FSTYPE,LABEL,UUID,MD_UUID,MOUNTPOINTS",
+        // util-linux lsblk has no MD_UUID column and rejects the whole command for it; a RAID
+        // member's UUID column already carries the array UUID.
+        "--output", "NAME,KNAME,PATH,PKNAME,TYPE,SIZE,MODEL,SERIAL,WWN,TRAN,RM,HOTPLUG,RO,FSTYPE,LABEL,UUID,MOUNTPOINTS",
     ];
 
     internal static readonly string[] FindmntArguments = ["--json", "--real", "--output", "SOURCE,TARGET"];

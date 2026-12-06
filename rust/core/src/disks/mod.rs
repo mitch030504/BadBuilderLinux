@@ -224,7 +224,9 @@ pub fn sudo_id_matches(text: Option<&str>, expected: u32) -> bool {
             && text.parse::<u32>().ok() == Some(expected)
     })
 }
-pub fn parse_helper_request(args: &[String]) -> Result<HelperRequest> {
+/// `LinuxDiskHelper.ParseRequest`: the cleanup token comes on standard input, never on the
+/// command line where other users can read it.
+pub fn parse_helper_request(args: &[String], token: Option<&str>) -> Result<HelperRequest> {
     ensure!(
         args.first()
             .is_some_and(|s| s == "prepare" || s == "finalize"),
@@ -235,7 +237,6 @@ pub fn parse_helper_request(args: &[String]) -> Result<HelperRequest> {
         "--fingerprint",
         "--uid",
         "--gid",
-        "--token",
         "--mount",
         "--workspace",
         "--cache",
@@ -265,19 +266,21 @@ pub fn parse_helper_request(args: &[String]) -> Result<HelperRequest> {
             .with_context(|| format!("The disk helper requires {name}."))
     };
     let device = required("--device")?;
+    let fingerprint = required("--fingerprint")?;
+    let workspace = required("--workspace")?;
+    let cache = required("--cache")?;
     ensure!(
         device.starts_with("/dev/") && Path::new(device).is_absolute(),
         "The disk-helper device must be an absolute /dev path."
     );
-    let fingerprint = required("--fingerprint")?;
     ensure!(
         fingerprint.len() == 64 && fingerprint.bytes().all(|c| c.is_ascii_hexdigit()),
         "The disk-helper fingerprint is invalid."
     );
-    let token = required("--token")?;
+    let token = token.unwrap_or_default();
     ensure!(
         token.len() == 32 && token.bytes().all(|c| c.is_ascii_hexdigit()),
-        "The disk-helper token is invalid."
+        "The disk-helper token must be supplied on standard input."
     );
     let number = |name, label| -> Result<u32> {
         let s = required(name)?;
@@ -291,8 +294,8 @@ pub fn parse_helper_request(args: &[String]) -> Result<HelperRequest> {
     let uid = number("--uid", "UID")?;
     ensure!(uid != 0, "The disk-helper caller UID is invalid.");
     let gid = number("--gid", "GID")?;
-    let workspace = Path::new(required("--workspace")?);
-    let cache = Path::new(required("--cache")?);
+    let workspace = Path::new(workspace);
+    let cache = Path::new(cache);
     ensure!(
         workspace.is_absolute() && cache.is_absolute(),
         "The disk-helper protected paths must be absolute."

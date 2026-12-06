@@ -25,6 +25,9 @@ flate2 = "1"
 bzip2 = "0.6"
 lzma-rust2 = { version = "0.26", features = ["lzip"] }
 
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [dev-dependencies]
 fatfs = "0.3"
 fscommon = "0.1"
