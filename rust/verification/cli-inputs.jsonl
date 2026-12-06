@@ -1,0 +1,12 @@
+{"name":"version","args":["--version"]}
+{"name":"unknown","args":["unknown"]}
+{"name":"help","args":["--help"]}
+{"name":"extra-version","args":["--version","extra"]}
+{"name":"helper-missing","args":["--disk-helper"]}
+{"name":"helper-unknown","args":["--disk-helper","invalid"]}
+{"name":"helper-incomplete","args":["--disk-helper","prepare","--device"]}
+{"name":"helper-required","args":["--disk-helper","prepare"]}
+{"name":"version-with-value","args":["--version=1"]}
+{"name":"version-twice","args":["--version","--version"]}
+{"name":"short-version","args":["-V"]}
+{"name":"helper-equals","args":["--disk-helper=prepare"]}

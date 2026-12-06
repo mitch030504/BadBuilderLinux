@@ -1,0 +1,17 @@
+{
+  "schema": "rust-anything/front-door@1",
+  "name": "BadBuilder",
+  "commands": [],
+  "units": [
+    {
+      "name": "portoracle",
+      "crate": "portoracle-rs",
+      "path": "../portoracle-rs",
+      "commands": [
+        "BadBuilder"
+      ],
+      "switch": "RUST_ANYTHING_UNIT_PORTORACLE"
+    }
+  ],
+  "lifted": true
+}

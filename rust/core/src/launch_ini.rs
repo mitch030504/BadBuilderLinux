@@ -1,0 +1,221 @@
+use anyhow::{Result, bail};
+use std::{fs, path::Path};
+
+#[derive(Clone, Copy)]
+enum Encoding {
+    Utf8,
+    Utf16Le,
+    Utf16Be,
+    Latin1,
+}
+
+pub fn update_default(path: &Path, default_xbox_path: &str) -> Result<bool> {
+    if !path.is_file() {
+        return Ok(false);
+    }
+    let original = fs::read(path)?;
+    let output = update_bytes(&original, default_xbox_path)?;
+    fs::write(path, output)?;
+    Ok(true)
+}
+
+fn decode(bytes: &[u8]) -> Result<(String, Encoding, usize)> {
+    let (encoding, preamble) = if bytes.starts_with(&[0xef, 0xbb, 0xbf]) {
+        (Encoding::Utf8, 3)
+    } else if bytes.starts_with(&[0xff, 0xfe]) {
+        (Encoding::Utf16Le, 2)
+    } else if bytes.starts_with(&[0xfe, 0xff]) {
+        (Encoding::Utf16Be, 2)
+    } else if let Ok(text) = std::str::from_utf8(bytes) {
+        return Ok((text.into(), Encoding::Utf8, 0));
+    } else {
+        return Ok((
+            bytes.iter().copied().map(char::from).collect(),
+            Encoding::Latin1,
+            0,
+        ));
+    };
+    let body = &bytes[preamble..];
+    let text = match encoding {
+        Encoding::Utf8 => String::from_utf8(body.to_vec())?,
+        Encoding::Utf16Le | Encoding::Utf16Be => {
+            if !body.len().is_multiple_of(2) {
+                bail!("Invalid UTF-16 data in launch.ini.");
+            }
+            let units: Vec<u16> = body
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|pair| {
+                    if matches!(encoding, Encoding::Utf16Le) {
+                        u16::from_le_bytes([pair[0], pair[1]])
+                    } else {
+                        u16::from_be_bytes([pair[0], pair[1]])
+                    }
+                })
+                .collect();
+            String::from_utf16(&units)?
+        }
+        Encoding::Latin1 => body.iter().copied().map(char::from).collect(),
+    };
+    Ok((text, encoding, preamble))
+}
+
+fn split_lines(text: &str) -> Vec<String> {
+    if text.is_empty() {
+        return Vec::new();
+    }
+    let mut result = Vec::new();
+    let mut start = 0;
+    let bytes = text.as_bytes();
+    let mut index = 0;
+    while index < bytes.len() {
+        if !matches!(bytes[index], b'\r' | b'\n') {
+            index += 1;
+            continue;
+        }
+        result.push(text[start..index].into());
+        if bytes[index] == b'\r' && bytes.get(index + 1) == Some(&b'\n') {
+            index += 1;
+        }
+        index += 1;
+        start = index;
+    }
+    if start < text.len() {
+        result.push(text[start..].into());
+    }
+    result
+}
+
+pub fn update_bytes(original: &[u8], default_xbox_path: &str) -> Result<Vec<u8>> {
+    let (text, encoding, preamble) = decode(original)?;
+    let line_ending = match text.find(['\r', '\n']) {
+        Some(index) if text[index..].starts_with("\r\n") => "\r\n",
+        Some(index) if text.as_bytes()[index] == b'\r' => "\r",
+        Some(_) => "\n",
+        None => "\r\n",
+    };
+    let final_newline = text.ends_with(['\r', '\n']);
+    let mut lines = split_lines(&text);
+    let paths_start = lines
+        .iter()
+        .position(|line| line.trim().eq_ignore_ascii_case("[Paths]"));
+    if let Some(start) = paths_start {
+        let end = (start + 1..lines.len())
+            .find(|&index| {
+                let candidate = lines[index].trim();
+                candidate.starts_with('[') && candidate.ends_with(']') && candidate.len() >= 2
+            })
+            .unwrap_or(lines.len());
+        let default = (start + 1..end).find(|&index| {
+            let trimmed = lines[index].trim_start();
+            if trimmed.starts_with([';', '#']) {
+                return false;
+            }
+            trimmed
+                .split_once('=')
+                .is_some_and(|(key, _)| key.trim().eq_ignore_ascii_case("Default"))
+        });
+        if let Some(index) = default {
+            let indentation = &lines[index][..lines[index].len() - lines[index].trim_start().len()];
+            lines[index] = format!("{indentation}Default = {default_xbox_path}");
+        } else {
+            lines.insert(end, format!("Default = {default_xbox_path}"));
+        }
+    } else {
+        if lines.last().is_some_and(|line| !line.is_empty()) {
+            lines.push(String::new());
+        }
+        lines.push("[Paths]".into());
+        lines.push(format!("Default = {default_xbox_path}"));
+    }
+    let mut updated = lines.join(line_ending);
+    if final_newline && !updated.ends_with(line_ending) {
+        updated.push_str(line_ending);
+    }
+    let mut output = original[..preamble].to_vec();
+    match encoding {
+        Encoding::Utf8 => output.extend_from_slice(updated.as_bytes()),
+        Encoding::Utf16Le => output.extend(updated.encode_utf16().flat_map(u16::to_le_bytes)),
+        Encoding::Utf16Be => output.extend(updated.encode_utf16().flat_map(u16::to_be_bytes)),
+        Encoding::Latin1 => output.extend(
+            updated
+                .encode_utf16()
+                .map(|character| u8::try_from(character).unwrap_or(b'?')),
+        ),
+    }
+    Ok(output)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn preserves_comments_sections_indentation_and_first_active_default() -> Result<()> {
+        let input = b"[Paths]\r\n; Default = ignored\r\n  Default = old\r\nDefault = later\r\n[Plugins]\r\nplugin1 = a.xex\r\n";
+        assert_eq!(update_bytes(input, "Usb:\\Apps\\Aurora\\Aurora.xex")?, b"[Paths]\r\n; Default = ignored\r\n  Default = Usb:\\Apps\\Aurora\\Aurora.xex\r\nDefault = later\r\n[Plugins]\r\nplugin1 = a.xex\r\n");
+        Ok(())
+    }
+    #[test]
+    fn appends_missing_sections_and_normalizes_mixed_line_endings() -> Result<()> {
+        assert_eq!(update_bytes(b"", "x")?, b"[Paths]\r\nDefault = x");
+        assert_eq!(
+            update_bytes(b"[Plugins]\nplugin1 = x\n", "x")?,
+            b"[Plugins]\nplugin1 = x\n\n[Paths]\nDefault = x\n"
+        );
+        assert_eq!(
+            update_bytes(b"[Paths]\r\n;comment\n[Other]\rfoo", "x")?,
+            b"[Paths]\r\n;comment\r\nDefault = x\r\n[Other]\r\nfoo"
+        );
+        assert_eq!(
+            update_bytes(b"[Paths]\rDefault = y", "x")?,
+            b"[Paths]\rDefault = x"
+        );
+        Ok(())
+    }
+    #[test]
+    fn preserves_all_supported_encodings_and_rejects_malformed_bom() -> Result<()> {
+        for big_endian in [false, true] {
+            let mut original = if big_endian {
+                vec![0xfe, 0xff]
+            } else {
+                vec![0xff, 0xfe]
+            };
+            original.extend(
+                "[Paths]\nDefault = old\né😀"
+                    .encode_utf16()
+                    .flat_map(|unit| {
+                        if big_endian {
+                            unit.to_be_bytes()
+                        } else {
+                            unit.to_le_bytes()
+                        }
+                    }),
+            );
+            let output = update_bytes(&original, "Usb:\\x")?;
+            let (decoded, _, _) = decode(&output)?;
+            assert_eq!(decoded, "[Paths]\nDefault = Usb:\\x\né😀");
+            assert_eq!(&output[..2], &original[..2]);
+        }
+        assert_eq!(
+            update_bytes(b"\xef\xbb\xbf[Paths]\nDefault = old\n", "x")?,
+            b"\xef\xbb\xbf[Paths]\nDefault = x\n"
+        );
+        assert_eq!(
+            update_bytes(b"; caf\xe9\n[Paths]\nDefault = old", "x")?,
+            b"; caf\xe9\n[Paths]\nDefault = x"
+        );
+        assert!(update_bytes(&[0xff, 0xfe, 0x01], "x").is_err());
+        assert!(update_bytes(&[0xef, 0xbb, 0xbf, 0xff], "x").is_err());
+        assert!(update_bytes(&[0xff, 0xfe, 0x00, 0xd8], "x").is_err());
+        Ok(())
+    }
+    #[test]
+    fn missing_file_is_not_created() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let path = root.path().join("launch.ini");
+        assert!(!update_default(&path, "Usb:\\x")?);
+        assert!(!path.exists());
+        Ok(())
+    }
+}

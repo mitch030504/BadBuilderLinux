@@ -1,0 +1,176 @@
+{
+  "schema": "rust-anything-cases/1",
+  "original": {
+    "runtime": "python3 Python 3.14.10"
+  },
+  "cases": {
+    "extra-version": {
+      "digest": "107ec90d0acd495754e6c6eca727d540804d0a004d62f195b9234c006e9a312f",
+      "wild": []
+    },
+    "help": {
+      "digest": "766022720a24d2cc4c49703934bba5e3397e3782cfb7c691d41d4858ead6348d",
+      "wild": []
+    },
+    "helper-equals": {
+      "digest": "1e1c73b3d67a6ec1b68bb04996302a5c33f886697354a6bc40b7462c20a959f5",
+      "wild": []
+    },
+    "helper-incomplete": {
+      "digest": "1a8d38ea1f19d925ac5a14c7bbe8ba16893ea9f4f699525979f9d79072c3ccea",
+      "wild": []
+    },
+    "helper-missing": {
+      "digest": "8271f40a33951b8cae5e65cbb614c5096ac8d05675723d3620ea40543ab15117",
+      "wild": []
+    },
+    "helper-required": {
+      "digest": "7847b9c5c078120b80d4849e6adfba9416392d5b0f7405a1d4c970aa5904bc41",
+      "wild": []
+    },
+    "helper-unknown": {
+      "digest": "e00e6a7640f784a36e24f25f8f43dce016f9037b0892290a7c51f2b059bab29b",
+      "wild": []
+    },
+    "short-version": {
+      "digest": "b713445d307762a4c41d703d131f6507838050b752fbae2d7bd8712ebb99d691",
+      "wild": []
+    },
+    "trap-001-version": {
+      "digest": "707855ccb32bdf6bb2e78d7250052fc8b522b75be204935d9e6de09249ea2d19",
+      "wild": []
+    },
+    "trap-002-disk-helper": {
+      "digest": "19d3d3776982523f67d918712885d9bffdd19493014f67fb2c9363f20a255648",
+      "wild": []
+    },
+    "trap-003-disk-helper": {
+      "digest": "34f1767fdf26a3619fbc26554ba85a10df9dbd267b974d21b69690044e96d59e",
+      "wild": []
+    },
+    "trap-004-disk-helper": {
+      "digest": "79bbd4786cca5df40996bd1c6173378dfe9d02619bf7b016adfe167cc4ded044",
+      "wild": []
+    },
+    "trap-005-version": {
+      "digest": "492cebaed146315e86fe765e79db18fa4271960e5c352fff45628c9e3d5c1265",
+      "wild": []
+    },
+    "trap-006-disk-helper": {
+      "digest": "a2b6ee5ea398e6f7e7a42cfb869f10b62ae53d1cac3528484f61bc8605b104fc",
+      "wild": []
+    },
+    "trap-007-disk-helper": {
+      "digest": "a6c00c6888c8a46ed6245340dd31a523d77de76cdcafaca7ada8fb9bde321775",
+      "wild": []
+    },
+    "trap-008-disk-helper": {
+      "digest": "29c3cfc039cfa8508eda583c0a26733f52a70dbcd73629dad6a83c0d046100b4",
+      "wild": []
+    },
+    "trap-009-version": {
+      "digest": "32e0fd1d4d21df827cfd54fdc79ffc9215a3f50d7e3e17fb6218aae1f4fb3373",
+      "wild": []
+    },
+    "trap-010-disk-helper": {
+      "digest": "f3394374784cafd8c409c178e440200a6a1282524cdc0df827e662accff41086",
+      "wild": []
+    },
+    "trap-011-disk-helper": {
+      "digest": "acf3cf43135641b0677a6514c1ee7295fde0c730b2fccd8186ce693a1ffdec7a",
+      "wild": []
+    },
+    "trap-012-disk-helper": {
+      "digest": "c5c9990237d2aeb7581942781ddc44ff10cb8d252d9663fce60eca4891b4160c",
+      "wild": []
+    },
+    "trap-013-version": {
+      "digest": "8eabf841fa0fc51b20c835ee8c0d5e8833af0b0907460706773ab1ab2ca4ba50",
+      "wild": []
+    },
+    "trap-014-disk-helper": {
+      "digest": "49a276d104536a984434b528349395ab48f15aaef988f4847b64f9df8f087db2",
+      "wild": []
+    },
+    "trap-015-disk-helper": {
+      "digest": "32e41d4ae93f6f8d9b70adee1615924b3387df988adc8aef5257cf625d4cfe97",
+      "wild": []
+    },
+    "trap-016-disk-helper": {
+      "digest": "ea8c656b1452ce97e5075194d582ebab2d75812b7d3538451616e48550d13a90",
+      "wild": []
+    },
+    "trap-017-version": {
+      "digest": "e2b44ea39ff4ea148f93a53cf79cf11a318e905678322548d643fb0ef77d9afa",
+      "wild": []
+    },
+    "trap-018-disk-helper": {
+      "digest": "a70af86fffbcbc88faa894a342f5c9fb921ab2c257f5b4d457d3cd75cdc4b47b",
+      "wild": []
+    },
+    "trap-019-disk-helper": {
+      "digest": "d41c6862ae6d0c08b90b17a25bd123fe02626e9f0d090764e6832cc2b9ec891f",
+      "wild": []
+    },
+    "trap-020-disk-helper": {
+      "digest": "bfd3f6c83836dd5e81d37b77eb56cd40bdb208bfa0fef88ce6b22701039ded97",
+      "wild": []
+    },
+    "trap-021-version": {
+      "digest": "a656a01994515e2603651c2a60c8f6c402dc7ca308c1b961d323e44b8be0c2c1",
+      "wild": []
+    },
+    "trap-022-disk-helper": {
+      "digest": "a52f930d5b683a55ee05d98a2f495da32cdc3675b448afd2c294450b48cdb628",
+      "wild": []
+    },
+    "trap-023-version": {
+      "digest": "576730306bd899e43bd202afeab20874f179e599f8546211e8ea332bff00a365",
+      "wild": []
+    },
+    "trap-024-disk-helper": {
+      "digest": "b6a698dfe42a78390777c5f7f34eb2664ad237a76f0499b1c10266f3f60bef3e",
+      "wild": []
+    },
+    "trap-025-version": {
+      "digest": "c1bcde0dae53819c3248796c223548dc5d48ccb4f4cce68cb83fb9931712dd97",
+      "wild": []
+    },
+    "trap-026-disk-helper": {
+      "digest": "5abf67a9cfd588bf64478b8b5b42a739da951ce8082f74cf45ffe1bbdf1a8b47",
+      "wild": []
+    },
+    "trap-027-version": {
+      "digest": "3fdbe20d4eea61dc262c162b580ed90beb1f45042e82f0cad6c99fbd800f6795",
+      "wild": []
+    },
+    "trap-028-disk-helper": {
+      "digest": "16c3bf3f0e39dce5a1c2b6b9524eb7b32be87fed619ab230ea1ed6091a1ed9c5",
+      "wild": []
+    },
+    "trap-029-version": {
+      "digest": "590598414523e66a31d157a2c92988005865425a4aeec8174e18ab198d969670",
+      "wild": []
+    },
+    "trap-030-disk-helper": {
+      "digest": "af58f5802cb03976b491742384df74868652697b5fda145f0bcd42f4195351f2",
+      "wild": []
+    },
+    "unknown": {
+      "digest": "a6810cf5e15d42f2162b862c63e301b16cd5f96f1ce42615a64c5e3f512a7baf",
+      "wild": []
+    },
+    "version": {
+      "digest": "abe5e91c7db6f0a14359d9f605c4b27d949b150e97f94ed9e2f6c75af0d18272",
+      "wild": []
+    },
+    "version-twice": {
+      "digest": "ec848e8a02b900fba351f963602ea9a073939d8c531fae49b4c77907917f5987",
+      "wild": []
+    },
+    "version-with-value": {
+      "digest": "a3d8a86f2f82090021cee48ed33b62165f414911b4ea1dcf08d90e1db6fdc54d",
+      "wild": []
+    }
+  }
+}

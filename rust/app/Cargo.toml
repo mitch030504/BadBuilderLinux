@@ -1,0 +1,30 @@
+[package]
+name = "badbuilder"
+version = "2.2.0"
+edition = "2024"
+publish = false
+description = "`BadBuilder` in Rust, lifted by rust-anything from its front door"
+rust-version = "1.97"
+
+[[bin]]
+name = "badbuilder"
+path = "src/main.rs"
+
+[dependencies]
+clap = "4"
+portoracle-rs = { path = "../portoracle-rs" }
+badbuilder-platform = { path = "../platform" }
+anyhow = "1"
+dialoguer = "0.12"
+console = "0.16"
+tempfile = "3"
+uuid = { version = "1", features = ["v4"] }
+
+[dev-dependencies]
+trycmd = "1"
+
+[profile.release]
+lto = true
+codegen-units = 1
+
+[workspace]

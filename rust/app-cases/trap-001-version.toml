@@ -1,0 +1,4 @@
+bin.name = "badbuilder-reference"
+args = ["--version", "héllo wörld"]
+status.code = 2
+fs.sandbox = true

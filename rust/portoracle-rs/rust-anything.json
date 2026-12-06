@@ -1,0 +1,34 @@
+{
+  "schema": "rust-anything/bridge@1",
+  "root": "../..",
+  "unit": "BadBuilder/Verification/PortOracle.cs",
+  "language": "csharp",
+  "kind": "ffi",
+  "crate_name": "portoracle-rs",
+  "exports": [
+    {
+      "name": "Execute",
+      "file": "BadBuilder/Verification/PortOracle.cs",
+      "line": 12,
+      "params": [
+        {
+          "name": "input",
+          "ts_type": "string",
+          "optional": false,
+          "rest": false,
+          "native_type": "string"
+        }
+      ],
+      "returns": "string",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false,
+      "native_return": "string",
+      "prototype": "BadBuilder.Verification.PortOracle.Execute(string input)"
+    }
+  ],
+  "classes": [],
+  "js_only": [],
+  "end_state": "scaffold"
+}
