@@ -5,14 +5,22 @@ internal enum ExploitOption
     ABadAvatar,
     ABadAvatar13Beta,
     BadUpdate,
+    PeerPressure,
 }
 
 internal enum BootstrapOption
 {
     XeUnshackle,
+    XeUnshackleMax,
     FreeMyXe,
 }
 
+
+internal static class BootstrapCapabilities
+{
+    internal static bool SupportsDefaultHomebrewLaunch(BootstrapOption option) =>
+        option is BootstrapOption.XeUnshackle or BootstrapOption.XeUnshackleMax;
+}
 
 internal enum ReleaseSelectionPolicy
 {
@@ -21,7 +29,7 @@ internal enum ReleaseSelectionPolicy
     ExactTag,
 }
 
-internal abstract record Source(string? TrustedSHA256 = null);
+internal abstract record Source(string? TrustedSHA256 = null, long? ExpectedSize = null);
 
 internal sealed record GitHubReleaseSource(
     string Owner,
@@ -29,9 +37,13 @@ internal sealed record GitHubReleaseSource(
     string AssetPattern,
     ReleaseSelectionPolicy ReleasePolicy = ReleaseSelectionPolicy.LatestStable,
     string? ReleaseTag = null,
-    string? PinnedSHA256 = null) : Source(PinnedSHA256);
+    string? TrustedSHA256 = null,
+    long? ExpectedSize = null) : Source(TrustedSHA256, ExpectedSize);
 
-internal sealed record DirectSource(string URL, string? PinnedSHA256 = null) : Source(PinnedSHA256);
+internal sealed record DirectSource(
+    string URL,
+    string? TrustedSHA256 = null,
+    long? ExpectedSize = null) : Source(TrustedSHA256, ExpectedSize);
 
 internal sealed record ArchiveLayout(
     IReadOnlyList<string>? RequiredPaths = null,
@@ -68,7 +80,8 @@ internal sealed record InstallOperation(
     string DestinationPath,
     string? SourcePath = null,
     string? Contents = null,
-    IReadOnlyList<string>? AllowedOverwritePaths = null);
+    IReadOnlyList<string>? AllowedOverwritePaths = null,
+    IReadOnlyList<string>? OptionalOverwritePaths = null);
 
 internal enum InstallOperationKind
 {

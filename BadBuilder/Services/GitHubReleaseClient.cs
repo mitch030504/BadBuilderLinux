@@ -8,12 +8,15 @@ namespace BadBuilder.Services;
 
 internal sealed class GitHubReleaseClient
 {
+    private static readonly TimeSpan DefaultRequestTimeout = TimeSpan.FromMinutes(10);
     private readonly HttpClient _httpClient;
+    private readonly TimeSpan _requestTimeout;
     private readonly JsonSerializerOptions _jsonOptions = new(JsonSerializerDefaults.Web);
 
-    internal GitHubReleaseClient(HttpClient httpClient)
+    internal GitHubReleaseClient(HttpClient httpClient, TimeSpan? requestTimeout = null)
     {
         _httpClient = httpClient;
+        _requestTimeout = requestTimeout ?? DefaultRequestTimeout;
         if (_httpClient.DefaultRequestHeaders.UserAgent.Count == 0)
             _httpClient.DefaultRequestHeaders.UserAgent.Add(new ProductInfoHeaderValue("BadBuilder", "2"));
         _httpClient.DefaultRequestHeaders.Accept.Add(new MediaTypeWithQualityHeaderValue("application/vnd.github+json"));
@@ -50,7 +53,10 @@ internal sealed class GitHubReleaseClient
         if (!Uri.TryCreate(asset.BrowserDownloadUrl, UriKind.Absolute, out Uri? downloadUri) || downloadUri.Scheme != Uri.UriSchemeHttps)
             throw new InvalidDataException($"GitHub returned an unsafe asset URL for {artifact.DisplayName}.");
         string? digest = ParseDigest(asset.Digest);
-        string? expectedHash = ValidatePinnedHash(source.TrustedSHA256, artifact.DisplayName) ?? digest;
+        // The API digest is transport integrity only. It must never stand in for a
+        // catalog pin: a compromised upstream release would supply a matching digest
+        // and the unverified-artifact approval prompt would never run.
+        string? expectedHash = ValidatePinnedHash(source.TrustedSHA256, artifact.DisplayName);
 
         return new ArtifactReference(
             release.TagName,
@@ -58,7 +64,9 @@ internal sealed class GitHubReleaseClient
             downloadUri.AbsoluteUri,
             expectedHash,
             $"GitHub {source.Owner}/{source.Repo}",
-            asset.Size);
+            asset.Size,
+            digest,
+            source.ExpectedSize);
     }
 
     internal static GitHubReleaseInfo SelectRelease(
@@ -120,18 +128,37 @@ internal sealed class GitHubReleaseClient
 
     private async Task<T> GetAsync<T>(string url, CancellationToken cancellationToken)
     {
-        using HttpResponseMessage response = await _httpClient.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
-        if (!response.IsSuccessStatusCode)
-        {
-            throw new HttpRequestException(
-                $"GitHub returned {(int)response.StatusCode} ({response.ReasonPhrase}) for release metadata.",
-                null,
-                response.StatusCode);
-        }
+        using CancellationTokenSource timeoutSource = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeoutSource.CancelAfter(_requestTimeout);
+        CancellationToken requestToken = timeoutSource.Token;
 
-        await using Stream stream = await response.Content.ReadAsStreamAsync(cancellationToken);
-        return await JsonSerializer.DeserializeAsync<T>(stream, _jsonOptions, cancellationToken)
-            ?? throw new InvalidDataException("GitHub returned an empty release response.");
+        try
+        {
+            using HttpResponseMessage response = await _httpClient.GetAsync(
+                url,
+                HttpCompletionOption.ResponseHeadersRead,
+                requestToken);
+            if (!response.IsSuccessStatusCode)
+            {
+                throw new HttpRequestException(
+                    $"GitHub returned {(int)response.StatusCode} ({response.ReasonPhrase}) for release metadata.",
+                    null,
+                    response.StatusCode);
+            }
+
+            await using Stream stream = await response.Content.ReadAsStreamAsync(requestToken);
+            return await JsonSerializer.DeserializeAsync<T>(stream, _jsonOptions, requestToken)
+                ?? throw new InvalidDataException("GitHub returned an empty release response.");
+        }
+        catch (Exception ex) when (
+            ex is OperationCanceledException &&
+            !cancellationToken.IsCancellationRequested &&
+            timeoutSource.IsCancellationRequested)
+        {
+            throw new TimeoutException(
+                $"GitHub release metadata request timed out after {_requestTimeout}.",
+                ex);
+        }
     }
 }
 
@@ -141,7 +168,9 @@ internal sealed record ArtifactReference(
     string DownloadUrl,
     string? ExpectedSHA256,
     string SourceDescription,
-    long? ContentLength);
+    long? ContentLength,
+    string? TransportSHA256 = null,
+    long? ExpectedSize = null);
 
 internal sealed record GitHubReleaseInfo(
     [property: JsonPropertyName("tag_name")] string TagName,

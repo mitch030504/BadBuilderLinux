@@ -1,5 +1,6 @@
 using System.Text;
 using BadBuilder.Configuration;
+using BadBuilder.Services.Disks;
 
 namespace BadBuilder.Services;
 
@@ -43,26 +44,63 @@ internal static class InstallService
         foreach (InstallOperation operation in extraOperations)
             PlanOperation(operation, string.Empty, actions, destinationFiles, allowOverwrite: true);
 
-        ValidateDestinationShape(actions);
-
-        long required = destinationFiles.Values.Aggregate(0L, checked((total, size) => total + size));
-        long overhead = Math.Max(16L * 1024 * 1024, required / 20);
-        if (checked(required + overhead) > targetCapacityBytes)
+        foreach ((string path, long size) in destinationFiles)
         {
-            throw new IOException(
-                $"The selected artifacts require at least {required + overhead} bytes, but the target disk has {targetCapacityBytes} bytes.");
+            if (size > uint.MaxValue)
+            {
+                throw new InvalidDataException(
+                    $"The planned file exceeds the FAT32 maximum file size of {uint.MaxValue} bytes: {path} ({size} bytes).");
+            }
         }
 
-        return new InstallPlan(actions, required + overhead);
+        ValidateDestinationShape(actions);
+
+        long required;
+        if (DiskFormatter.TryGetFat32Layout(targetCapacityBytes, out DiskFormatter.Fat32Layout layout))
+        {
+            long usedClusters = EstimateFat32UsedClusters(actions, destinationFiles, layout.ClusterSize);
+            if (usedClusters > layout.TotalDataClusters)
+            {
+                throw new IOException(
+                    $"The installation plan requires {usedClusters} FAT32 clusters, but the target disk only provides {layout.TotalDataClusters} data clusters.");
+            }
+
+            // The formatted volume already owns the root directory cluster.
+            required = checked((usedClusters - 1) * layout.ClusterSize);
+        }
+        else
+        {
+            // Unsupported sizes are only used by unit-test targets; retain the
+            // historical logical-size estimate for those plans.
+            long logical = destinationFiles.Values.Aggregate(0L, checked((total, size) => total + size));
+            long overhead = Math.Max(16L * 1024 * 1024, logical / 20);
+            required = checked(logical + overhead);
+            if (required > targetCapacityBytes)
+            {
+                throw new IOException(
+                    $"The selected artifacts require at least {required} bytes, but the target disk has {targetCapacityBytes} bytes.");
+            }
+        }
+
+        return new InstallPlan(actions, required);
     }
+
+    internal static Task ExecuteAsync(
+        InstallPlan plan,
+        string targetRoot,
+        CancellationToken cancellationToken) =>
+        ExecuteAsync(plan, targetRoot, FileSystemSpace.IsMountPoint, cancellationToken);
 
     internal static async Task ExecuteAsync(
         InstallPlan plan,
         string targetRoot,
+        Func<string, bool> isMountPoint,
         CancellationToken cancellationToken)
     {
         if (!Directory.Exists(targetRoot))
             throw new DirectoryNotFoundException($"The prepared target mount does not exist: {targetRoot}");
+
+        EnsureTargetIsMounted(targetRoot, isMountPoint);
 
         long available = FileSystemSpace.GetAvailableBytes(targetRoot);
         if (available < plan.RequiredBytes)
@@ -84,19 +122,60 @@ internal static class InstallService
                         string source = action.SourcePath
                             ?? throw new InvalidOperationException("A planned file copy has no source.");
                         FileServices.EnsureFile(source);
-                        if (new FileInfo(source).Length != action.Size)
-                            throw new IOException($"A staged source changed after preflight: {source}");
                         Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
-                        await using FileStream input = new(source, FileMode.Open, FileAccess.Read, FileShare.Read, 81920, FileOptions.Asynchronous | FileOptions.SequentialScan);
-                        await using FileStream output = new(destination, FileMode.Create, FileAccess.Write, FileShare.None, 81920, FileOptions.Asynchronous);
-                        await input.CopyToAsync(output, cancellationToken);
+                        await using FileStream input = new(
+                            source,
+                            FileMode.Open,
+                            FileAccess.Read,
+                            FileShare.Read,
+                            81920,
+                            FileOptions.Asynchronous | FileOptions.SequentialScan);
+                        if (input.Length != action.Size)
+                            throw new IOException($"A staged source changed after preflight: {source}");
+
+                        await using FileStream output = new(
+                            destination,
+                            FileMode.Create,
+                            FileAccess.Write,
+                            FileShare.None,
+                            81920,
+                            FileOptions.Asynchronous | FileOptions.WriteThrough);
+
+                        long copied = 0;
+                        byte[] buffer = new byte[81920];
+                        int read;
+                        while ((read = await input.ReadAsync(buffer, cancellationToken)) > 0)
+                        {
+                            await output.WriteAsync(buffer.AsMemory(0, read), cancellationToken);
+                            copied += read;
+                        }
+
+                        await output.FlushAsync(cancellationToken);
+                        output.Flush(flushToDisk: true);
+
+                        if (copied != action.Size || output.Length != action.Size)
+                            throw new IOException($"The staged source changed during the copy: {source}");
                         break;
                     }
 
                 case PlannedActionKind.WriteFile:
-                    Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
-                    await File.WriteAllBytesAsync(destination, action.Contents ?? [], cancellationToken);
-                    break;
+                    {
+                        Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
+                        byte[] contents = action.Contents ?? [];
+                        await using FileStream output = new(
+                            destination,
+                            FileMode.Create,
+                            FileAccess.Write,
+                            FileShare.None,
+                            81920,
+                            FileOptions.Asynchronous | FileOptions.WriteThrough);
+                        await output.WriteAsync(contents, cancellationToken);
+                        await output.FlushAsync(cancellationToken);
+                        output.Flush(flushToDisk: true);
+                        if (output.Length != contents.Length)
+                            throw new IOException($"A planned file was not written completely: {destination}");
+                        break;
+                    }
 
                 case PlannedActionKind.MoveFile:
                     {
@@ -113,6 +192,19 @@ internal static class InstallService
                     throw new InvalidOperationException($"Unsupported planned action: {action.Kind}.");
             }
         }
+
+        // The automounter can unmount the volume mid-copy, in which case the writes
+        // land on the underlying directory. Never report success for that.
+        EnsureTargetIsMounted(targetRoot, isMountPoint);
+    }
+
+    private static void EnsureTargetIsMounted(string targetRoot, Func<string, bool> isMountPoint)
+    {
+        if (!isMountPoint(targetRoot))
+        {
+            throw new IOException(
+                $"The target {targetRoot} is no longer a mounted filesystem. The USB drive was removed or unmounted; reconnect it and retry.");
+        }
     }
 
     private static void PlanOperation(
@@ -126,18 +218,28 @@ internal static class InstallService
         HashSet<string> allowedOverwritePaths = new(
             (operation.AllowedOverwritePaths ?? []).Select(NormalizeTargetPath),
             StringComparer.OrdinalIgnoreCase);
+        HashSet<string> optionalOverwritePaths = new(
+            (operation.OptionalOverwritePaths ?? []).Select(NormalizeTargetPath),
+            StringComparer.OrdinalIgnoreCase);
+        if (optionalOverwritePaths.Overlaps(allowedOverwritePaths))
+            throw new InvalidDataException("A path cannot be both a required and optional overwrite.");
+
         HashSet<string> matchedOverwritePaths = new(StringComparer.OrdinalIgnoreCase);
+        HashSet<string> producedOptionalPaths = new(StringComparer.OrdinalIgnoreCase);
 
         bool AddPlannedDestination(string path, long size)
         {
-            bool explicitlyAllowed = allowedOverwritePaths.Contains(path);
+            bool required = allowedOverwritePaths.Contains(path);
+            bool optional = optionalOverwritePaths.Contains(path);
             bool collided = AddDestination(
                 destinationFiles,
                 path,
                 size,
-                allowOverwrite || explicitlyAllowed);
-            if (collided && explicitlyAllowed)
+                allowOverwrite || required || optional);
+            if (collided && required)
                 matchedOverwritePaths.Add(path);
+            if (optional)
+                producedOptionalPaths.Add(path);
             return collided;
         }
 
@@ -209,9 +311,16 @@ internal static class InstallService
             throw new InvalidDataException(
                 $"The expected installation overwrite did not occur: {string.Join(", ", unmatched)}");
         }
+
+        string[] absentOptional = [..optionalOverwritePaths.Except(producedOptionalPaths, StringComparer.OrdinalIgnoreCase)];
+        if (absentOptional.Length > 0)
+        {
+            throw new InvalidDataException(
+                $"The optional installation overlay source was not present: {string.Join(", ", absentOptional)}");
+        }
     }
 
-    private static string ResolveStagedSource(string stagingPath, InstallOperation operation)
+    internal static string ResolveStagedSource(string stagingPath, InstallOperation operation)
     {
         if (string.IsNullOrWhiteSpace(stagingPath))
             throw new InvalidOperationException($"{operation.Kind} requires a staging root.");
@@ -280,12 +389,101 @@ internal static class InstallService
         {
             if (directories.Contains(file))
                 throw new InvalidDataException($"The installation plan treats the same FAT path as both a file and directory: {file}");
-            if (files.Any(other =>
-                !string.Equals(file, other, StringComparison.OrdinalIgnoreCase) &&
-                other.StartsWith(file.TrimEnd('/') + '/', StringComparison.OrdinalIgnoreCase)))
+
+            int index = file.LastIndexOf('/');
+            while (index > 0)
             {
-                throw new InvalidDataException($"The installation plan places another file beneath file path: {file}");
+                string parent = file[..index];
+                if (files.Contains(parent))
+                    throw new InvalidDataException($"The installation plan places another file beneath file path: {parent}");
+                index = file.LastIndexOf('/', index - 1);
+            }
+        }
+
+        foreach (string directory in directories)
+        {
+            if (directory == ".")
+                continue;
+
+            int index = directory.LastIndexOf('/');
+            while (index > 0)
+            {
+                string parent = directory[..index];
+                if (files.Contains(parent))
+                    throw new InvalidDataException($"The installation plan places another directory beneath file path: {parent}");
+                index = directory.LastIndexOf('/', index - 1);
             }
         }
     }
+
+    private static long EstimateFat32UsedClusters(
+        IReadOnlyList<PlannedInstallAction> actions,
+        IReadOnlyDictionary<string, long> destinationFiles,
+        int clusterSize)
+    {
+        HashSet<string> directories = new(StringComparer.OrdinalIgnoreCase) { "." };
+        foreach (PlannedInstallAction action in actions)
+        {
+            if (action.Kind == PlannedActionKind.CreateDirectory)
+                AddDirectoryAndAncestors(action.DestinationRelativePath, directories);
+        }
+        foreach (string file in destinationFiles.Keys)
+            AddDirectoryAndAncestors(GetParentDirectory(file), directories);
+
+        Dictionary<string, long> entries = new(StringComparer.OrdinalIgnoreCase);
+        foreach (string directory in directories)
+            entries[directory] = directory == "." ? 1 : 2;
+
+        foreach (string directory in directories)
+        {
+            if (directory == ".")
+                continue;
+            entries[GetParentDirectory(directory)] += EntryCount(GetName(directory));
+        }
+        foreach (string file in destinationFiles.Keys)
+            entries[GetParentDirectory(file)] += EntryCount(GetName(file));
+
+        long usedClusters = 0;
+        foreach (long entryCount in entries.Values)
+        {
+            // Every directory needs one extra 32-byte slot for the 0x00
+            // end-of-directory marker, which can push it into another cluster.
+            long directoryBytes = checked((entryCount + 1) * 32);
+            long directoryClusters = Math.Max(1, (directoryBytes + clusterSize - 1) / clusterSize);
+            usedClusters = checked(usedClusters + directoryClusters);
+        }
+
+        foreach (long size in destinationFiles.Values)
+        {
+            long fileClusters = size == 0 ? 0 : (size + clusterSize - 1) / clusterSize;
+            usedClusters = checked(usedClusters + fileClusters);
+        }
+
+        return usedClusters;
+    }
+
+    private static void AddDirectoryAndAncestors(string path, HashSet<string> directories)
+    {
+        string current = path;
+        while (current != ".")
+        {
+            directories.Add(current);
+            int index = current.LastIndexOf('/');
+            current = index > 0 ? current[..index] : ".";
+        }
+    }
+
+    private static string GetParentDirectory(string path)
+    {
+        int index = path.LastIndexOf('/');
+        return index > 0 ? path[..index] : ".";
+    }
+
+    private static string GetName(string path)
+    {
+        int index = path.LastIndexOf('/');
+        return index >= 0 ? path[(index + 1)..] : path;
+    }
+
+    private static long EntryCount(string name) => 1L + (name.Length + 12) / 13;
 }

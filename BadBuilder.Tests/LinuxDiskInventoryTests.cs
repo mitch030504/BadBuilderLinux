@@ -76,6 +76,93 @@ public sealed class LinuxDiskInventoryTests
     }
 
     [Fact]
+    public void Parse_ExcludesSeparatelyMountedHomeDirectory()
+    {
+        const string home = "/home/alice";
+
+        LinuxInventory inventory = LinuxDiskInventory.Parse(
+            BuildLsblk(home),
+            BuildFindmnt("/dev/sdb1", home),
+            "Filename Type Size Used Priority\n",
+            [home]);
+
+        Assert.Empty(inventory.EligibleDisks);
+    }
+
+    [Fact]
+    public void Parse_ExcludesSeparatelyMountedHomeDirectoryFromLsblkFallback()
+    {
+        const string home = "/home/alice";
+
+        LinuxInventory inventory = LinuxDiskInventory.Parse(
+            BuildLsblk(home),
+            "{\"filesystems\":[{\"source\":\"unmapped-root\",\"target\":\"/\"}]}",
+            "Filename Type Size Used Priority\n",
+            [home]);
+
+        Assert.Empty(inventory.EligibleDisks);
+    }
+
+    [Fact]
+    public void Parse_ExcludesDiskBackingSymlinkedCacheDirectory()
+    {
+        if (!OperatingSystem.IsLinux())
+            return;
+
+        string root = Path.Combine(Path.GetTempPath(), $"badbuilder-protection-{Guid.NewGuid():N}");
+        string realMount = Path.Combine(root, "real");
+        string cacheLink = Path.Combine(root, "cache");
+        Directory.CreateDirectory(realMount);
+        try
+        {
+            Directory.CreateSymbolicLink(cacheLink, realMount);
+
+            LinuxInventory inventory = LinuxDiskInventory.Parse(
+                BuildLsblk(realMount),
+                BuildFindmnt("/dev/sdb1", realMount),
+                "Filename Type Size Used Priority\n",
+                [cacheLink]);
+
+            Assert.Empty(inventory.EligibleDisks);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void Parse_KeepsOrdinaryUsbOutsideProtectedPathsEligible()
+    {
+        LinuxInventory inventory = LinuxDiskInventory.Parse(
+            BuildLsblk("/media/usb"),
+            BuildFindmnt("/dev/sdb1", "/media/usb"),
+            "Filename Type Size Used Priority\n",
+            ["/workspace", "/home/alice"]);
+
+        DiskInfo disk = Assert.Single(inventory.EligibleDisks);
+        Assert.Equal("/dev/sdb", disk.DevicePath);
+    }
+
+    [Fact]
+    public void UserHome_ParsesCallerHomeFromPasswdFixture()
+    {
+        const string passwd =
+            """
+            root:x:0:0:root:/root:/bin/bash
+            alice:x:1000:1000:Alice:/home/alice:/bin/bash
+            bob:x:1001:1001:Bob:/srv/bob:/bin/sh
+            nohome:x:1002:1002:No Home::/bin/false
+            malformed line
+            """;
+
+        Assert.Equal("/home/alice", LinuxUserHome.ParsePasswdHome(passwd, 1000));
+        Assert.Equal("/srv/bob", LinuxUserHome.ParsePasswdHome(passwd, 1001));
+        Assert.Null(LinuxUserHome.ParsePasswdHome(passwd, 1002));
+        Assert.Null(LinuxUserHome.ParsePasswdHome(passwd, 4242));
+    }
+
+    [Fact]
     public void Identity_FingerprintIsStableButExactMatchRejectsChangedPath()
     {
         DiskIdentity original = DiskIdentity.Create("/dev/sdb", "USB", "SERIAL", null, 1_000_000, "usb");
@@ -114,10 +201,230 @@ public sealed class LinuxDiskInventoryTests
     [Fact]
     public void HelperParser_RejectsUnknownOperationsAndArguments()
     {
-        Assert.Throws<ArgumentException>(() => LinuxDiskHelper.ParseRequest(["wipe"]));
+        if (!OperatingSystem.IsLinux())
+            return;
+
+        string token = new('b', 32);
+
+        Assert.Throws<ArgumentException>(() => LinuxDiskHelper.ParseRequest(["wipe"], token));
         Assert.Throws<ArgumentException>(() => LinuxDiskHelper.ParseRequest([
             "prepare", "--device", "/dev/sdb", "--fingerprint", new string('A', 64),
-            "--uid", "1000", "--gid", "1000", "--token", new string('b', 32),
-            "--workspace", "/work", "--cache", "/cache", "--force", "true"]));
+            "--uid", "1000", "--gid", "1000",
+            "--workspace", "/work", "--cache", "/cache", "--force", "true"], token));
+        // The cleanup token must never be passed on the command line.
+        Assert.Throws<ArgumentException>(() => LinuxDiskHelper.ParseRequest([
+            "prepare", "--device", "/dev/sdb", "--fingerprint", new string('A', 64),
+            "--uid", "1000", "--gid", "1000", "--token", token,
+            "--workspace", "/work", "--cache", "/cache"], token));
+        // A missing or malformed stdin token is rejected.
+        Assert.Throws<ArgumentException>(() => LinuxDiskHelper.ParseRequest([
+            "prepare", "--device", "/dev/sdb", "--fingerprint", new string('A', 64),
+            "--uid", "1000", "--gid", "1000",
+            "--workspace", "/work", "--cache", "/cache"], null));
     }
+
+    [Fact]
+    public void HelperParser_AcceptsAWellFormedPrepareRequest()
+    {
+        if (!OperatingSystem.IsLinux())
+            return;
+
+        string token = new('b', 32);
+
+        HelperRequest request = LinuxDiskHelper.ParseRequest([
+            "prepare", "--device", "/dev/sdb", "--fingerprint", new string('A', 64),
+            "--uid", "1000", "--gid", "1000",
+            "--workspace", "/work", "--cache", "/cache"], token);
+
+        Assert.Equal("prepare", request.Operation);
+        Assert.Equal("/dev/sdb", request.Device);
+        Assert.Equal(token, request.Token);
+        Assert.Null(request.Mount);
+    }
+
+    [Fact]
+    public void Parse_ExcludesHotPlugOnlyInternalDisk()
+    {
+        const string json =
+            """
+            {
+              "blockdevices": [
+                {
+                  "name":"/dev/sda","kname":"sda","path":"/dev/sda","type":"disk","size":1000000000,
+                  "model":"Internal SATA","serial":"SATA1","tran":"sata","rm":false,"hotplug":true,"ro":false
+                }
+              ]
+            }
+            """;
+
+        LinuxInventory inventory = LinuxDiskInventory.Parse(
+            json,
+            "{\"filesystems\":[]}",
+            "Filename Type Size Used Priority\n",
+            ["/workspace"]);
+
+        Assert.Empty(inventory.EligibleDisks);
+    }
+
+    [Fact]
+    public void Parse_ExcludesUsbDiskWithoutSerialWwnOrStableId()
+    {
+        const string json =
+            """
+            {
+              "blockdevices": [
+                {
+                  "name":"/dev/sdb","kname":"sdb","path":"/dev/sdb","type":"disk","size":2000000000,
+                  "model":"Anonymous USB","tran":"usb","rm":true,"ro":false
+                }
+              ]
+            }
+            """;
+
+        LinuxInventory inventory = LinuxDiskInventory.Parse(
+            json,
+            "{\"filesystems\":[]}",
+            "Filename Type Size Used Priority\n",
+            ["/workspace"]);
+
+        Assert.Empty(inventory.EligibleDisks);
+    }
+
+    [Fact]
+    public void Parse_AcceptsUsbDiskIdentifiedByStableId()
+    {
+        const string json =
+            """
+            {
+              "blockdevices": [
+                {
+                  "name":"/dev/sdb","kname":"sdb","path":"/dev/sdb","type":"disk","size":2000000000,
+                  "model":"Anonymous USB","tran":"usb","rm":true,"ro":false
+                }
+              ]
+            }
+            """;
+
+        LinuxInventory inventory = LinuxDiskInventory.Parse(
+            json,
+            "{\"filesystems\":[]}",
+            "Filename Type Size Used Priority\n",
+            ["/workspace"],
+            _ => "usb-Generic_Flash_Disk-0:0");
+
+        DiskInfo disk = Assert.Single(inventory.EligibleDisks);
+        Assert.Equal("/dev/sdb", disk.DevicePath);
+    }
+
+    [Fact]
+    public void Identity_StableIdSurvivesDeviceRenumbering()
+    {
+        DiskIdentity first = DiskIdentity.Create("/dev/sdb", "USB", null, null, 1_000_000, "usb", "usb-port-1");
+        DiskIdentity second = DiskIdentity.Create("/dev/sdc", "USB", null, null, 1_000_000, "usb", "usb-port-1");
+
+        Assert.Equal(first.Fingerprint, second.Fingerprint);
+        Assert.False(first.IsExactMatch(second));
+    }
+
+    [Fact]
+    public void Parse_ExcludesEveryMemberOfProtectedMultiDeviceFilesystem()
+    {
+        const string json =
+            """
+            {
+              "blockdevices": [
+                {
+                  "name":"/dev/sda","kname":"sda","path":"/dev/sda","type":"disk","size":1000000000,
+                  "model":"Member A","serial":"A","tran":"usb","rm":true,"ro":false,"uuid":"BTRFS-1",
+                  "children":[{"name":"/dev/sda1","kname":"sda1","path":"/dev/sda1","pkname":"sda","type":"part","size":900000000,"fstype":"btrfs","uuid":"BTRFS-1","mountpoints":["/"]}]
+                },
+                {
+                  "name":"/dev/sdb","kname":"sdb","path":"/dev/sdb","type":"disk","size":2000000000,
+                  "model":"Member B","serial":"B","tran":"usb","rm":true,"ro":false,"uuid":"BTRFS-1",
+                  "children":[{"name":"/dev/sdb1","kname":"sdb1","path":"/dev/sdb1","pkname":"sdb","type":"part","size":1900000000,"fstype":"btrfs","uuid":"BTRFS-1","mountpoints":[]}]
+                }
+              ]
+            }
+            """;
+
+        LinuxInventory inventory = LinuxDiskInventory.Parse(
+            json,
+            "{\"filesystems\":[{\"source\":\"/dev/sda1\",\"target\":\"/\"}]}",
+            "Filename Type Size Used Priority\n",
+            ["/workspace"]);
+
+        Assert.Empty(inventory.EligibleDisks);
+    }
+
+    [Fact]
+    public void Parse_ExcludesEveryMemberOfProtectedMdArray()
+    {
+        const string json =
+            """
+            {
+              "blockdevices": [
+                {
+                  "name":"/dev/sda","kname":"sda","path":"/dev/sda","type":"disk","size":1000000000,
+                  "model":"Member A","serial":"A","tran":"usb","rm":true,"ro":false,"mduuid":"MD-1",
+                  "children":[{"name":"/dev/md0","kname":"md0","path":"/dev/md0","pkname":"sda","type":"raid1","size":900000000,"fstype":"ext4","mountpoints":["/"]}]
+                },
+                {
+                  "name":"/dev/sdb","kname":"sdb","path":"/dev/sdb","type":"disk","size":2000000000,
+                  "model":"Member B","serial":"B","tran":"usb","rm":true,"ro":false,"mduuid":"MD-1"
+                }
+              ]
+            }
+            """;
+
+        LinuxInventory inventory = LinuxDiskInventory.Parse(
+            json,
+            "{\"filesystems\":[{\"source\":\"/dev/md0\",\"target\":\"/\"}]}",
+            "Filename Type Size Used Priority\n",
+            ["/workspace"]);
+
+        Assert.Empty(inventory.EligibleDisks);
+    }
+
+    [Fact]
+    public void Parse_FailsClosedWhenFindmntOutputIsMalformed()
+    {
+        Assert.Throws<InvalidDataException>(() => LinuxDiskInventory.Parse(
+            BuildLsblk("/media/usb"),
+            "{\"mounts\":[]}",
+            "Filename Type Size Used Priority\n",
+            ["/workspace"]));
+    }
+
+    [Fact]
+    public void PasswdHomes_ReturnsEveryQualifiedHome()
+    {
+        const string passwd =
+            """
+            root:x:0:0:root:/root:/bin/bash
+            alice:x:1000:1000:Alice:/home/alice:/bin/bash
+            bob:x:1001:1001:Bob:/srv/bob:/bin/sh
+            nohome:x:1002:1002:No Home::/bin/false
+            relative:x:1003:1003:Relative:relative/path:/bin/false
+            """;
+
+        IReadOnlyList<string> homes = LinuxUserHome.ParsePasswdHomes(passwd);
+
+        Assert.Equal(["/root", "/home/alice", "/srv/bob"], homes);
+    }
+
+    private static string BuildLsblk(string mountPoint) =>
+        $$"""
+        {
+          "blockdevices": [
+            {
+              "name":"/dev/sdb","kname":"sdb","path":"/dev/sdb","type":"disk","size":2000000000,
+              "model":"Safe USB","serial":"SAFE","tran":"usb","rm":true,"hotplug":true,"ro":false,
+              "children":[{"name":"/dev/sdb1","kname":"sdb1","path":"/dev/sdb1","pkname":"sdb","type":"part","size":1900000000,"fstype":"vfat","mountpoints":["{{mountPoint}}"]}]
+            }
+          ]
+        }
+        """;
+
+    private static string BuildFindmnt(string source, string target) =>
+        $$"""{"filesystems":[{"source":"{{source}}","target":"{{target}}"}]}""";
 }

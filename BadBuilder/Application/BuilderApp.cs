@@ -1,3 +1,4 @@
+using System.Text.Json;
 using BadBuilder.Configuration;
 using BadBuilder.Services;
 using BadBuilder.Services.Disks;
@@ -33,6 +34,14 @@ internal static partial class BuilderApp
                 options.RemoveAll(item => item.Value is not
                     (RootAction.ConfigureDrive or RootAction.UpdateXbox or RootAction.Install or RootAction.Exit));
             }
+            else if (Config.IsPeerPressureInstall)
+            {
+                options.RemoveAll(item => item.Value == RootAction.ConfigureBootstrap);
+            }
+
+            PreparedTarget? pendingCleanup = PendingCleanupStore.TryLoad();
+            if (pendingCleanup is not null)
+                options.Insert(options.Count - 1, new(RootAction.RetryCleanup, "Retry USB cleanup"));
 
             try
             {
@@ -56,6 +65,10 @@ internal static partial class BuilderApp
                     case RootAction.Install:
                         await InstallAsync(cancellationToken);
                         break;
+                    case RootAction.RetryCleanup:
+                        if (pendingCleanup is not null)
+                            await RetryCleanupAsync(pendingCleanup, cancellationToken);
+                        break;
                     case RootAction.Exit:
                         running = false;
                         break;
@@ -74,14 +87,62 @@ internal static partial class BuilderApp
         }
     }
 
+    private static async Task RetryCleanupAsync(PreparedTarget pending, CancellationToken cancellationToken)
+    {
+        Controls.RenderHeader();
+        Controls.WriteInfo($"Device: {pending.Identity.DevicePath} ({pending.Identity.Model})");
+        Controls.WriteInfo($"Mount: {pending.MountRoot}");
+
+        try
+        {
+            FinalizeResult result = await DiskService.FinalizeAsync(pending, CancellationToken.None);
+            if (result.Success)
+            {
+                try
+                {
+                    PendingCleanupStore.Clear();
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    DiagnosticLog.Error(ex, "Could not clear the pending USB cleanup record.");
+                    Controls.WriteWarning(
+                        "The USB was cleaned up, but the pending cleanup record could not be removed. Retry cleanup to clear it.");
+                }
+
+                Controls.WriteSuccess(OperatingSystem.IsLinux()
+                    ? "USB cleanup completed and the drive was safely unmounted."
+                    : "USB cleanup completed.");
+            }
+            else
+            {
+                string message = result.Error ?? "USB cleanup failed.";
+                Controls.WriteWarning(result.StillMounted
+                    ? $"{message} The USB remains mounted at {pending.MountRoot}."
+                    : message);
+                DiagnosticLog.Info($"USB finalization retry failed: {message}");
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+        {
+            DiagnosticLog.Error(ex, "USB cleanup retry failed.");
+            Controls.WriteError($"USB cleanup could not be completed: {ex.Message}");
+        }
+
+        Controls.Pause();
+    }
+
     private static async Task InstallAsync(CancellationToken cancellationToken)
     {
         Controls.RenderHeader();
         Controls.ShowConfigurationSummary(Config);
 
+        if (PendingCleanupStore.TryLoad() is not null)
+        {
+            throw new InvalidOperationException(
+                "A previous USB cleanup is still pending. Run Retry USB cleanup from the main menu before starting a new installation.");
+        }
+
         string? runRoot = null;
-        PreparedTarget? preparedTarget = null;
-        IDisposable? cancellationBlock = null;
         bool copiedSuccessfully = false;
         bool finalizedSuccessfully = true;
         bool failureNeedsPause = false;
@@ -89,6 +150,12 @@ internal static partial class BuilderApp
         try
         {
             ValidateConfiguration();
+            if (Config.IsPeerPressureInstall)
+            {
+                Controls.WriteWarning("Peer Pressure requires a supported Xbox 360 and an HDD (mechanical recommended). Corona and Winchester are unsupported.");
+                Controls.WriteWarning("The console installer modifies NAND and HDD security sectors. Create and keep a system backup before installing; failure may require a hardware NAND flasher.");
+                Controls.WriteInfo("This prepares the official installer USB. Follow https://github.com/grimdoomer/Xbox360PeerPressure/wiki/Installation");
+            }
             DiskInfo selected = Config.TargetDisk!;
             IReadOnlyList<ArtifactDefinition> artifacts = ArtifactCatalog.GetSelectedArtifacts(Config);
             if (artifacts.Count == 0)
@@ -122,6 +189,28 @@ internal static partial class BuilderApp
                 staged.Add((artifact, path));
             }
 
+            if (Config.IsPeerPressureInstall)
+                staged = PeerPressureHomebrewService.PrepareArtifacts(Config, staged);
+
+            if (!Config.FirmwareUpdateEnabled && !Config.IsPeerPressureInstall && Config.LaunchHomebrew is not null)
+            {
+                string relativeLaunchPath = LaunchIniService.ValidateStagedEntryPoint(staged, Config.LaunchHomebrew);
+                string xboxPath = XboxPath.Combine("Usb", [.. relativeLaunchPath.Split('/')]);
+                string bootstrapId = ArtifactCatalog.Bootstraps[Config.SelectedBootstrap].ID;
+
+                bool configured = await LaunchIniService.ConfigureStagedLaunchAsync(
+                    staged,
+                    bootstrapId,
+                    Config.LaunchHomebrew,
+                    xboxPath,
+                    cancellationToken);
+                if (!configured)
+                {
+                    Controls.WriteWarning(
+                        "launch.ini was not present. Automatic startup will not be configured.");
+                }
+            }
+
             string configText = $"Configuration:{Environment.NewLine}{Config}";
             List<InstallOperation> extraOperations =
             [
@@ -134,55 +223,40 @@ internal static partial class BuilderApp
             ];
 
             InstallPlan installPlan = InstallService.BuildPlan(staged, extraOperations, selected.Size);
-            selected = await DiskService.RevalidateAsync(selected.Identity, cancellationToken);
-            Config.TargetDisk = selected;
+            InstallCoordinator coordinator = new(
+                DiskService.Backend,
+                ConsoleUserInterface.Instance,
+                FilePendingCleanupStore.Instance);
+            InstallExecutionResult execution = await coordinator.ExecuteAsync(
+                selected,
+                installPlan,
+                cancellationToken);
+            Config.TargetDisk = execution.RevalidatedDisk;
 
-            Controls.PadLine();
-            Controls.WriteWarning("The next step permanently erases the selected disk.");
-            Controls.WriteInfo($"Device: {selected.DevicePath}");
-            Controls.WriteInfo($"Model: {selected.Name}");
-            Controls.WriteInfo($"Size: {selected.Size / 1024d / 1024d / 1024d:0.00} GiB");
-            Controls.WriteInfo($"Serial/WWN: {selected.Serial ?? selected.Wwn ?? "not reported"}");
-            string confirmation = Controls.PromptText($"Type the exact device path '{selected.DevicePath}' to continue");
-            StringComparison comparison = OperatingSystem.IsWindows()
-                ? StringComparison.OrdinalIgnoreCase
-                : StringComparison.Ordinal;
-            if (!string.Equals(confirmation, selected.DevicePath, comparison))
+            if (execution.CancelledBeforePrepare)
             {
-                Controls.WriteWarning("Device-path confirmation did not match. Nothing was formatted.");
+                Controls.WriteWarning(
+                    "Installation was cancelled before disk preparation. The selected disk was not formatted.");
                 Controls.Pause();
                 return;
             }
 
-            cancellationToken.ThrowIfCancellationRequested();
-            Controls.WriteWarning("Disk preparation has started. Ctrl+C cancellation is disabled until cleanup finishes.");
-            cancellationBlock = CancellationGate.Block();
-            preparedTarget = await DiskService.PrepareAsync(selected.Identity, CancellationToken.None);
-
-            Controls.WriteInfo("Copying the fully validated installation plan.");
-            await InstallService.ExecuteAsync(installPlan, preparedTarget.MountRoot, CancellationToken.None);
-
-            if (Config.LaunchHomebrew is not null)
+            if (execution.Error is not null)
             {
-                string iniPath = Path.Combine(preparedTarget.MountRoot, "launch.ini");
-                string appName = FileServices.SanitizeFatName(Config.LaunchHomebrew.Artifact.DisplayName);
-                string xboxPath = XboxPath.Combine(
-                    "Usb",
-                    "Apps",
-                    appName,
-                    Config.LaunchHomebrew.EntryPointRelativePath!);
-
-                if (!await LaunchIniService.UpdateDefaultAsync(iniPath, xboxPath, CancellationToken.None))
-                {
-                    Controls.WriteWarning("launch.ini was not present. Dashlaunch automatic startup was not configured.");
-                }
+                DiagnosticLog.Error(execution.Error, "Handled installation failure.");
+                Controls.WriteError(execution.FormatCompleted
+                    ? $"The USB was formatted, but copying failed: {execution.Error.Message}"
+                    : $"Installation failed: {execution.Error.Message}");
+                failureNeedsPause = true;
             }
 
-            copiedSuccessfully = true;
+            copiedSuccessfully = execution.CopiedSuccessfully;
+            finalizedSuccessfully = execution.FinalizedSuccessfully;
         }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested && preparedTarget is null)
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
-            Controls.WriteWarning("Installation was cancelled before disk preparation. The selected disk was not formatted.");
+            Controls.WriteWarning(
+                "Installation was cancelled before disk preparation. The selected disk was not formatted.");
             Controls.Pause();
         }
         catch (Exception ex)
@@ -193,47 +267,16 @@ internal static partial class BuilderApp
         }
         finally
         {
-            try
+            if (runRoot is not null)
             {
-                if (preparedTarget?.RequiresFinalize == true)
+                try
                 {
-                    try
-                    {
-                        FinalizeResult result = await DiskService.FinalizeAsync(preparedTarget, CancellationToken.None);
-                        finalizedSuccessfully = result.Success;
-                        if (!result.Success)
-                        {
-                            string message = result.Error ?? "USB cleanup failed.";
-                            Controls.WriteWarning(result.StillMounted
-                                ? $"{message} The USB remains mounted at {preparedTarget.MountRoot}."
-                                : message);
-                            DiagnosticLog.Info($"USB finalization failed: {message}");
-                        }
-                    }
-                    catch (Exception ex)
-                    {
-                        finalizedSuccessfully = false;
-                        DiagnosticLog.Error(ex, "Unexpected USB finalization failure.");
-                        Controls.WriteWarning(
-                            $"USB cleanup failed unexpectedly. Treat the USB as still mounted at {preparedTarget.MountRoot} and close programs using it before retrying.");
-                    }
+                    AppPaths.DeleteRunRoot(runRoot);
                 }
-            }
-            finally
-            {
-                if (runRoot is not null)
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
                 {
-                    try
-                    {
-                        AppPaths.DeleteRunRoot(runRoot);
-                    }
-                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
-                    {
-                        DiagnosticLog.Error(ex, "Could not remove transient staging data.");
-                    }
+                    DiagnosticLog.Error(ex, "Could not remove transient staging data.");
                 }
-
-                cancellationBlock?.Dispose();
             }
         }
 
@@ -244,6 +287,8 @@ internal static partial class BuilderApp
                     ? "Your USB drive is ready for use and was safely unmounted."
                     : "Your USB drive is ready for use. Eject it normally from Windows."
                 : "All files were copied, but review the cleanup warning before removing the USB.");
+            if (Config.IsPeerPressureInstall)
+                Controls.WriteInfo("On the Xbox 360, launch the Rock Band Blitz demo and press A at the title screen. Create and keep a system backup. Select Install Extras and choose the packaged homebrew, including your selected default dashboard.");
             Controls.Pause();
         }
         else if (failureNeedsPause)
@@ -257,13 +302,13 @@ internal static partial class BuilderApp
         if (Config.TargetDisk is null)
             throw new InvalidOperationException("Select a target drive.");
 
-        if (Config.FirmwareUpdateEnabled)
+        if (Config.FirmwareUpdateEnabled || Config.IsPeerPressureInstall)
             return;
 
         if (Config.LaunchHomebrew is null)
             return;
-        if (Config.SelectedBootstrap != BootstrapOption.XeUnshackle)
-            throw new InvalidOperationException("Automatic homebrew launch requires the XeUnshackle bootstrap.");
+        if (!BootstrapCapabilities.SupportsDefaultHomebrewLaunch(Config.SelectedBootstrap))
+            throw new InvalidOperationException("Automatic homebrew launch requires XeUnshackle or XeUnshackle Max.");
         if (string.IsNullOrWhiteSpace(Config.LaunchHomebrew.EntryPointRelativePath))
             throw new InvalidOperationException("The selected default homebrew has no valid entry point.");
     }
@@ -277,5 +322,6 @@ internal enum RootAction
     ConfigureHomebrew,
     UpdateXbox,
     Install,
+    RetryCleanup,
     Exit,
 }
