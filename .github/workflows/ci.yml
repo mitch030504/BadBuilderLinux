@@ -76,3 +76,37 @@ jobs:
             artifacts/${{ matrix.rid }}/${{ matrix.binary }}
             artifacts/${{ matrix.rid }}/${{ matrix.binary }}.sha256
           if-no-files-found: error
+
+  rust:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Toolchain
+        run: |
+          rustup toolchain install stable --profile minimal --component clippy,rustfmt
+          rustup default stable
+
+      - name: Format
+        shell: bash
+        run: for crate in core platform portoracle-rs app; do (cd rust/$crate && cargo fmt --check); done
+
+      - name: Clippy
+        shell: bash
+        run: for crate in core platform portoracle-rs app; do (cd rust/$crate && cargo clippy --all-targets -- -D warnings); done
+
+      - name: Tests
+        shell: bash
+        run: for crate in core platform portoracle-rs app; do (cd rust/$crate && cargo test); done
+
+      - name: Smoke test version
+        shell: bash
+        working-directory: rust/app
+        run: cargo run --quiet -- --version
+
