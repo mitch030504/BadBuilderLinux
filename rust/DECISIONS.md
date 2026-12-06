@@ -81,3 +81,28 @@ Decision: x86_64-unknown-linux-gnu and x86_64-pc-windows-msvc, built and tested 
 (.github/workflows/ci.yml, job `rust`); x86_64-pc-windows-gnu is the local cross-check.
 Consequences: the recorded CLI cases (rust/app-cases) and the 1594 adapter cases run on Linux only:
 they were recorded there and encode Unix paths; Windows runs the unit and interactive tests.
+
+## ADR-013: Drop lsblk's nonexistent MD_UUID column, in the port and the reference
+Status: accepted (2026-12-07), by the implementing agent; flagged to the user for review before merge
+Context: C# v2.5.0 runs `lsblk --output …,UUID,MD_UUID,MOUNTPOINTS`. No util-linux release has an
+MD_UUID column (2.42.4 here: "lsblk: unknown column: MD_UUID"), so the original cannot enumerate disks on
+Linux at all. Mirroring that would ship a Rust app whose target-drive menu always fails.
+Decision: both the Rust app and the C# reference request the same columns without MD_UUID. The parsers
+still read an `mduuid` key, so the recorded inventory fixtures are unchanged. A RAID member's UUID column
+already carries the array UUID, so shared-UUID protection still covers mdraid members.
+Consequences: the reference can be run on a real device again (needed for the real-USB comparison);
+recorded cases are unaffected because inventory cases feed lsblk JSON directly.
+
+## ADR-014: Release the Rust app as v3.0.0
+Status: accepted (2026-12-07); the user chose "Rust binaries, as v3.0.0" and a PR from feature/rust-port
+Context: the port reached parity with C# v2.5.0 (1851 adapter cases, 318 CLI cases).
+Decision: rust/app, rust/core and rust/platform are 3.0.0, and .github/workflows/release.yml builds,
+tests and publishes the Rust app (asset names unchanged). The version number is the only intended
+difference from the reference (2.5.0), approved with the release: the CLI recording now normalizes a
+version number at the start of a line (`release-version`, beside ADR-004's `build-hash`), so the
+`version` case reads `[..]+[..]`, and the exact number is checked where it is defined: the release
+workflow compares `--version` with rust/app/Cargo.toml and the interactive test with CARGO_PKG_VERSION. Linux is built on ubuntu-22.04 and the release fails if the binary needs a glibc
+newer than 2.35; the Windows MSVC build links the C runtime statically (rust/app/.cargo/config.toml) and
+embeds the original's requireAdministrator manifest (rust/app/windows/app.manifest).
+Consequences: the C# app is no longer released; CI keeps building and testing it as the reference.
+Supersedes the case counts in ADR-012.

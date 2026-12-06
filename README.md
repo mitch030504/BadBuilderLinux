@@ -2,16 +2,18 @@
 
 Prepare an Xbox 360 USB with BadUpdate, ABadAvatar, or the Peer Pressure softmod installer. BadBuilderLinux downloads the required files, verifies and stages them, then formats and installs the complete USB layout.
 
-This is a Linux-first fork of [Pdawg-bytes/BadBuilder](https://github.com/Pdawg-bytes/BadBuilder), with self-contained Linux and Windows x64 builds. The executable and .NET project retain the `BadBuilder` name. Linux is tested primarily on CachyOS/Arch and targets mainstream systemd desktops; macOS is unsupported.
+This is a Linux-first fork of [Pdawg-bytes/BadBuilder](https://github.com/Pdawg-bytes/BadBuilder), with self-contained Linux and Windows x64 builds. Since v3.0.0 the published app is a native Rust rewrite (`rust/app`); the original C# application stays in the repository as the reference its behavior is verified against. Linux is tested primarily on CachyOS/Arch and targets mainstream systemd desktops; macOS is unsupported.
 
-**New in v2.5.0:** a full-audit security release. Every built-in artifact is pinned to an exact tag, hash, and size; disk eligibility and protected paths are fail-closed; the target is formatted through an exclusive handle; copy success is verified and flushed; and the privileged helper refuses to run from a caller-writable location. **Linux users must install the binary root-owned** — see below. See the [changelog](CHANGELOG.md) for release history.
+**New in v3.0.0:** BadBuilder runs natively, with the menus, safety checks and USB layout of v2.5.0, no .NET runtime, and a fraction of the memory. It also fixes Linux disk enumeration, which v2.5.0 broke by asking `lsblk` for a column that does not exist.
+
+**v2.5.0** was a full-audit security release. Every built-in artifact is pinned to an exact tag, hash, and size; disk eligibility and protected paths are fail-closed; the target is formatted through an exclusive handle; copy success is verified and flushed; and the privileged helper refuses to run from a caller-writable location. **Linux users must install the binary root-owned** — see below. See the [changelog](CHANGELOG.md) for release history.
 
 > [!CAUTION]
 > Preparing a USB erases the entire selected disk. Check its device path, model, size, and serial before confirming. Save any console backups elsewhere before reusing an installer USB.
 
 ## Download and run
 
-Get the binaries and `SHA256SUMS` from the [latest release](https://github.com/mitch030504/BadBuilderLinux/releases/latest). The published binaries include the .NET runtime.
+Get the binaries and `SHA256SUMS` from the [latest release](https://github.com/mitch030504/BadBuilderLinux/releases/latest). The published binaries are self-contained: Linux needs glibc 2.35 or newer, and Windows needs nothing else installed.
 
 | Platform | Download | Launch |
 | --- | --- | --- |
@@ -27,7 +29,7 @@ sudo install -o root -g root -m 0755 BadBuilder-linux-x64 /usr/local/bin/badbuil
 badbuilder
 ```
 
-Linux requires `sudo` and the standard util-linux/coreutils commands: `lsblk`, `findmnt`, `mount`, `umount`, and `sync`. `udevadm` is optional; DiscUtils creates FAT32, so `dosfstools` is unnecessary. On CachyOS/Arch these commands normally come from `sudo`, `util-linux`, `util-linux-libs`, `coreutils`, and `systemd`.
+Linux requires `sudo` and the standard util-linux/coreutils commands: `lsblk`, `findmnt`, `mount`, `umount`, and `sync`. `udevadm` is optional; BadBuilder writes FAT32 itself, so `dosfstools` is unnecessary. On CachyOS/Arch these commands normally come from `sudo`, `util-linux`, `util-linux-libs`, `coreutils`, and `systemd`.
 
 Run without sudo. BadBuilder requests sudo only for USB preparation and cleanup. On Windows, an Administrator terminal also works.
 
@@ -115,7 +117,17 @@ Downloads and manifests are cached at `$XDG_CACHE_HOME/badbuilder` (otherwise `~
 
 ## Build and test
 
-The source requires the .NET 10 SDK.
+The app is built with Rust (stable):
+
+```bash
+cd rust/app
+cargo build --release --locked          # target/release/badbuilder
+for crate in core platform portoracle-rs app; do (cd ../$crate && cargo test --locked); done
+```
+
+The tests replay 1851 cases recorded from the C# original (`rust/portoracle-rs/cases.jsonl`) and 318 command-line cases (`rust/app-cases`); [rust/verification/README.md](rust/verification/README.md) explains how they are generated and recorded.
+
+The C# reference requires the .NET 10 SDK.
 
 ```bash
 dotnet restore BadBuilder.Tests/BadBuilder.Tests.csproj --locked-mode
@@ -136,7 +148,7 @@ Optional checks:
 
 ## Releases
 
-See [CHANGELOG.md](CHANGELOG.md) and the [release notes](.github/release-notes). To publish, increase `VersionPrefix` in `BadBuilder/BadBuilder.csproj`, add matching `.github/release-notes/vX.Y.Z.md`, update the changelog, and merge to `main`. GitHub Actions builds and tests Linux and Windows, validates versions and binary formats, generates checksums and build provenance, and publishes the tag and release. Releases are created as a draft, uploaded and verified, then published, so a failed upload can be repaired by rerunning the workflow. A manual dispatch from any branch other than `main` is refused, and a tag that points at a different commit is rejected.
+See [CHANGELOG.md](CHANGELOG.md) and the [release notes](.github/release-notes). To publish, increase `version` in `rust/app/Cargo.toml`, add matching `.github/release-notes/vX.Y.Z.md`, update the changelog, and merge to `main`. GitHub Actions builds and tests the Rust app on Linux and Windows, validates versions and binary formats, generates checksums and build provenance, and publishes the tag and release. Releases are created as a draft, uploaded and verified, then published, so a failed upload can be repaired by rerunning the workflow. A manual dispatch from any branch other than `main` is refused, and a tag that points at a different commit is rejected.
 
 Previous binaries remain available on the releases page. Returning to an older builder affects future USB preparation; use Peer Pressure's official recovery/uninstall procedures for an already modified console.
 

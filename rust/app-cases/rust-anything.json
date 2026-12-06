@@ -6,7 +6,8 @@
     "rust/verification/reference_cli.py"
   ],
   "normalizers": {
-    "build-hash": "\\b[0-9a-f]{40}\\b"
+    "build-hash": "\\b[0-9a-f]{40}\\b",
+    "release-version": "(?m)^[0-9]+\\.[0-9]+\\.[0-9]+\\b"
   },
   "timeout_secs": 2,
   "recorded": [

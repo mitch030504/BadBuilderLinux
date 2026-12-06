@@ -48,3 +48,24 @@ pass that filter and reach the main menu's handler, and the Rust app does the sa
 Not compared against the original, because they need root, a real device or Windows: the live
 Linux helper's prepare/finalize, the Windows backend, and the interactive menus (behavioral tests
 in `rust/app/tests/interactive.rs`, ADR-002).
+
+## Operations added on 2026-12-07 (C# v2.5.0)
+
+| Operation | Original code | Compared |
+|---|---|---|
+| `erase` | `DiskFormatter.EraseSignatures` on a sparse image whose ends hold old data | SHA-256 of the first and last 3 MiB, or the exception type |
+| `layout` | `DiskFormatter.TryGetFat32Layout` | every field, or `bool:False` |
+| `format` with `erase` | `EraseSignatures` then `FormatFat32`, as the Linux helper runs them | as `format` |
+| `inventory` with `stable` | `LinuxDiskInventory.Parse` with `/dev/disk/by-id` names supplied by the input | as `inventory` |
+| `which` with `modes` | `ProcessRunner.RequireExecutable` on files with the given permissions | the path or exception type |
+| `install` with `mount` | `InstallService.ExecuteAsync` with a mount check that holds, fails, or fails after the first check | as `install` |
+| `staged_launch` | `LaunchIniService.ValidateStagedEntryPoint` and `ConfigureStagedLaunchAsync` on staged artifacts | the planned entry point, the Xbox path, whether launch.ini was configured, the staged tree |
+| `peer_pressure` | `PeerPressureHomebrewService.PrepareArtifacts` | every resulting operation (contents as hex), the staged tree |
+| `win_index`, `win_device`, `win_select` | `WindowsDiskBackend.ParseDiskIndex`, `ToDevicePath`, `SelectPreparedDriveLetter` | the value or exception type |
+
+`staged_launch` and `peer_pressure` report a failure as `error:operation`: the app shows every such failure
+through one handler (`Installation failed: <message>`).
+
+Two fixes to the inputs themselves: the helper's token moved from `--token` to standard input, and the
+`mbr()` fixture builder wrote 506-byte sectors (an 8-byte value assigned to a 16-byte slice), so every
+"old MBR" `format` case had been invalid input on both sides; they now format real images.

@@ -6,7 +6,7 @@
 
 | Unit | Crate | In Rust | Kept in the original | Cases | Last diff | Original | Last change |
 | --- | --- | --- | --- | ---: | ---: | --- | --- |
-| `BadBuilder/Verification/PortOracle.cs` | `rust/portoracle-rs` | `Execute` | - | 1594 | 1594/1594 | unchanged | 2026-12-06: lifted to pure Rust (1 unit), replay 38/38 |
+| `BadBuilder/Verification/PortOracle.cs` | `rust/portoracle-rs` | `Execute` | - | 1851 | 1545/1803 | unchanged | 2026-12-06: lifted to pure Rust (1 unit), replay 38/38 |
 
 ## Whole app
 
@@ -22,11 +22,11 @@ In the order `analyze` suggests.
 
 | Unit | Status | Lines | Exports | Readiness |
 | --- | --- | ---: | ---: | ---: |
-| `BadBuilder/Configuration/` | ready | 275 | 0 | 81 |
+| `BadBuilder/UI/` | ready | 195 | 0 | 77 |
+| `BadBuilder/Configuration/` | ready | 418 | 0 | 74 |
 | `BadBuilder/Program.cs` | ready | 92 | 0 | 82 |
-| `BadBuilder/UI/` | ready | 205 | 0 | 67 |
-| `BadBuilder/Application/` | caution | 536 | 0 | 35 |
-| `BadBuilder/Services/` | caution | 1499 | 0 | 0 |
-| `BadBuilder/Services/Disks/` | caution | 1382 | 0 | 0 |
+| `BadBuilder/Application/` | caution | 760 | 0 | 30 |
+| `BadBuilder/Services/` | caution | 2375 | 0 | 0 |
+| `BadBuilder/Services/Disks/` | caution | 2187 | 0 | 0 |
 
 Regenerate with `rust-anything map --write`. Commit this file: when the original changes upstream, the next map marks every port whose recording it outdated.

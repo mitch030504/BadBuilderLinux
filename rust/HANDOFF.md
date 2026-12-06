@@ -1,28 +1,37 @@
 # Handoff: BadBuilder Rust port
 
-Updated 2026-12-06 by Claude Code (Opus 5.5). Load the `rust-anything` skill and its whole-app.md.
+Updated 2026-12-07 by Claude Code (Opus 5.5). Load the `rust-anything` skill and its whole-app.md.
 Under aisw the skill lives in ~/.claude/skills/rust-anything, not in the profile dir.
 
-## In progress (2026-12-06): sync with C# v2.5.0, then release Rust as v3.0.0
+## In progress (2026-12-07): v3.0.0 release of the Rust app
 
-User decisions: port the 53 commits on main (v2.2.0 -> v2.5.0) into Rust, re-verify against the
-2.5.0 C# (adapter, CLI cases, real USB), then release the Rust binaries as v3.0.0 (release.yml switched
-to Rust). Branch feature/rust-port (pushed), main merged in at 92a667b. Baseline gap: 111 of 1183
-adapter inputs differ (fat_path, sanitize, catalog, launch, helper, install, catalog_install, cached,
-download, which). Order: FileServices/XboxPath -> LaunchIni -> catalog/PeerPressure -> downloads ->
-install/coordinator -> ProcessRunner -> formatter/exclusive handle -> Linux disks/helper/protected
-paths/cleanup store -> Windows backend -> BuilderApp/UI.
+Done: the 53 commits of C# v2.2.0 -> v2.5.0 are ported (commits a0fda40, 17fee8c, dedee34 and the
+release commit). 1851 adapter cases recorded from 2.5.0 and 318 CLI cases all match; fmt, clippy
+(Linux and the Windows GNU target) and tests pass. release.yml now builds the Rust app (ADR-014);
+versions are 3.0.0; release notes in .github/release-notes/v3.0.0.md.
+
+Found and fixed upstream: C# v2.5.0 asks lsblk for a nonexistent MD_UUID column, so it cannot list
+disks on Linux (ADR-013, fixed on both sides). Port bug fixed: info.txt now keeps the original's
+four-space indentation.
+
+Left: (1) the user runs the real-USB comparison: `SUDO_ASKPASS=<scratch>/askpass.sh sudo -A bash
+<scratch>/device_test.sh`, then `python3 -I <scratch>/compare_device.py` (scratch scripts, not in
+the repo; they install root-owned copies because the 2.5.0 helper refuses caller-writable binaries);
+(2) the user decides whether to renew the 6 obligation attestations (the ledger changed, see MAP.md);
+(3) push feature/rust-port, open the PR, wait for CI, and merge only after the user confirms: the
+merge publishes v3.0.0.
 
 ## Where it stands
 
 - Lifted: `rust/app` is a pure Rust binary (`cargo build --release` in rust/app). No fallback.
-- Proof: 1594/1594 adapter cases (rust/portoracle-rs/cases.jsonl, replayed by `cargo test`), 42/42 CLI
-  cases (`rust-anything app replay . --build rust/app/target/debug/badbuilder`), C# suite 55/55.
+- Proof: 1851/1851 adapter cases recorded from C# v2.5.0 (rust/portoracle-rs/cases.jsonl, replayed by
+  `cargo test`), 318/318 CLI cases (`rust-anything app replay . --build rust/app/target/debug/badbuilder`).
 - fmt, clippy -D warnings and tests pass for core, platform, portoracle-rs and app; Windows target
   clippy-clean and core tests pass under Wine. CI job `rust` added (not yet run on GitHub).
-- Obligations: nothing blocks (6 families attested, ADR-006..011).
-- The lift removed the C# bridge: to re-record after changing PortOracle.cs, run
-  `rust-anything bridge` again or compare with the scratch harness approach in verification/README.md.
+- Obligations: the 6 attestations (ADR-006..011) need renewing by the user; see MAP.md.
+- Re-recording after changing PortOracle.cs: `rust-anything record portoracle-rs --inputs
+  verification/core-inputs.jsonl` from rust/, then `cargo test` in rust/portoracle-rs (`rust-anything
+  diff` rebuilds a stale pre-lift bridge; do not commit the .so it writes).
 
 ## Behavior fixed on 2026-12-05/06 (all found by comparing with the original)
 

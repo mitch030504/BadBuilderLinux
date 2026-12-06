@@ -113,7 +113,7 @@ checksum = "f2032f911046de80f0a198e0901378627c33f59ea0ac00e363d481118bd70a53"
 
 [[package]]
 name = "badbuilder"
-version = "2.5.0"
+version = "3.0.0"
 dependencies = [
  "anyhow",
  "badbuilder-platform",
@@ -129,7 +129,7 @@ dependencies = [
 
 [[package]]
 name = "badbuilder-core"
-version = "2.5.0"
+version = "3.0.0"
 dependencies = [
  "anyhow",
  "bzip2",
@@ -154,7 +154,7 @@ dependencies = [
 
 [[package]]
 name = "badbuilder-platform"
-version = "2.5.0"
+version = "3.0.0"
 dependencies = [
  "anyhow",
  "badbuilder-core",
