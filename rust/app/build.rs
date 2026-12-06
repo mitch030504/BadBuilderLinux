@@ -24,6 +24,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     println!("cargo:rustc-env=BADBUILDER_VERSION={version}");
     println!("cargo:rerun-if-changed=../../.git/HEAD");
+    // A commit moves the branch ref, not HEAD itself.
+    if let Ok(head) = std::fs::read_to_string("../../.git/HEAD")
+        && let Some(reference) = head.trim().strip_prefix("ref: ")
+    {
+        println!("cargo:rerun-if-changed=../../.git/{reference}");
+        println!("cargo:rerun-if-changed=../../.git/packed-refs");
+    }
     println!("cargo:rerun-if-env-changed=SourceRevisionId");
     Ok(())
 }
