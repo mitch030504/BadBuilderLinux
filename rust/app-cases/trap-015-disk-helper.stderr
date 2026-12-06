@@ -1,1 +1,1 @@
-The disk helper requires exactly one operation: prepare or finalize.
+The disk-helper device must be an absolute /dev path.

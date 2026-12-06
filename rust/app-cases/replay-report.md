@@ -2,7 +2,7 @@
 
 Build: `rust/app/target/debug/badbuilder`
 
-Passed: 42/42
+Passed: 318/318
 
 Fallback rate: not reported by this build
 

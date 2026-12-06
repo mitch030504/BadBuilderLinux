@@ -32,7 +32,7 @@ pub enum Priority {
     Bootstrap,
     Homebrew,
 }
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub enum OperationKind {
     CopyDirectory,
     CopyFile,

@@ -1,6 +1,6 @@
 [package]
 name = "badbuilder"
-version = "2.2.0"
+version = "2.5.0"
 edition = "2024"
 publish = false
 description = "`BadBuilder` in Rust, lifted by rust-anything from its front door"
@@ -19,6 +19,9 @@ dialoguer = "0.12"
 console = "0.16"
 tempfile = "3"
 uuid = { version = "1", features = ["v4"] }
+
+[build-dependencies]
+embed-manifest = "1.5"
 
 [dev-dependencies]
 trycmd = "1"

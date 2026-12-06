@@ -1,4 +1,4 @@
 bin.name = "badbuilder-reference"
-args = ["--disk-helper", "straße", "--device"]
+args = ["--disk-helper", "İstanbul"]
 status.code = 4
 fs.sandbox = true

@@ -144,6 +144,23 @@ for size in [-1, 0, GiB - 1, GiB, GiB + 1, 528482304, 1056964608, 2113929216, 21
              2016*MiB, 4*GiB, 8382535680, 8*GiB, 16*GiB, 33822351360, 64*GiB, 136899993600, 256*GiB,
              (2**31 - 1) * 512, 2**31 * 512, 2**63 - 1]:
     add('layout', size=size)
+# The Windows backend's pure helpers: which disk index, device path and drive letter it acts on.
+for path in ['\\\\.\\PHYSICALDRIVE3', '\\\\.\\PhysicalDrive', 'PhysicalDrive -1', 'PhysicalDrive+5 ', 'PhysicalDrive1x',
+             'PhysicalDrive\u0663', 'physicaldrive2147483647', 'physicaldrive2147483648', 'PhysicalDrive-2147483648',
+             'PhysicalDrive1PhysicalDrive2', 'PHYSICALDR\u0130VE3', '', 'PhysicalDrive\t7\n', 'PhysicalDrive--1',
+             'PhysicalDrive3\x00', 'PhysicalDrive 0012', 'PhysicalDrive\u00a03', 'Disk3']:
+    add('win_index', path=path)
+for path in ['E:', 'e:\\', 'E:/', '\\\\?\\Volume{1234}\\', '\\\\?\\volume{x}', '\\\\?\\Volumes', 'C:\\mnt\\usb\\',
+             '', '\\', '1:', '\u00e9:', 'EE:', '\\\\?\\Vol', '\\\\?\\Volume', 'E:\\\\//']:
+    add('win_device', path=path)
+def vol(fs=None, label=None, mounts=()):
+    return {'fs': fs, 'label': label, 'mounts': list(mounts)}
+for volumes in [[], [vol('FAT32', 'BADUPDATE', ['E:\\'])], [vol(None, None, [])], [vol('fat32', ' badupdate ', ['e:'])],
+                [vol('NTFS', 'BADUPDATE', ['E:\\'])], [vol('', '', ['F:\\'])], [vol('FAT32', 'OTHER', ['E:\\'])],
+                [vol(None, None, ['E:\\', 'F:\\'])], [vol(None, None, ['C:\\mnt\\usb\\'])], [vol(None, None, ['1:\\'])],
+                [vol(None, None, ['E:\\']), vol(None, None, [])], [vol(' ', '\t', ['z:/'])], [vol('FAT', None, ['E:\\'])],
+                [vol(None, None, ['\u00e9:\\'])], [vol(None, None, ['E:\\', 'C:\\mnt\\'])]]:
+    add('win_select', volumes=volumes)
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import archive_inputs  # noqa: E402  (beside this file)

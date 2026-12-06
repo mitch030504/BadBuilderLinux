@@ -1,1 +1,1 @@
-{"success":false,"mountRoot":null,"stillMounted":false,"error":"The disk helper requires exactly one operation: prepare or finalize."}
+{"success":false,"mountRoot":null,"stillMounted":false,"error":"The disk-helper device must be an absolute /dev path."}

@@ -1,4 +1,10 @@
-fn main() {
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    // The Windows build requests elevation, as the original's app.manifest does: formatting needs
+    // exclusive volume locks. Linux runs unprivileged and uses the scoped sudo helper.
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
+        embed_manifest::embed_manifest_file("windows/app.manifest")?;
+    }
+    println!("cargo:rerun-if-changed=windows/app.manifest");
     // Like MSBuild's SourceRevisionId: an explicit revision wins over asking git.
     let explicit = std::env::var("SourceRevisionId")
         .ok()
@@ -19,4 +25,5 @@ fn main() {
     println!("cargo:rustc-env=BADBUILDER_VERSION={version}");
     println!("cargo:rerun-if-changed=../../.git/HEAD");
     println!("cargo:rerun-if-env-changed=SourceRevisionId");
+    Ok(())
 }

@@ -186,6 +186,37 @@ pub fn resolve_staged_source(staging: &Path, operation: &Operation) -> Result<Pa
     );
     Ok(result)
 }
+/// `Directory.EnumerateDirectories` and `EnumerateFiles` with `AllDirectories`: breadth first,
+/// each folder's entries in the order the filesystem lists them, so files are created, and FAT
+/// directory entries written, in the original's order. Links are refused: extracted staging never
+/// contains them.
+pub(crate) fn enumerate_tree(root: &Path) -> Result<(Vec<PathBuf>, Vec<PathBuf>)> {
+    let mut directories = Vec::new();
+    let mut files = Vec::new();
+    let mut pending = std::collections::VecDeque::from([root.to_path_buf()]);
+    while let Some(directory) = pending.pop_front() {
+        for entry in fs::read_dir(&directory)? {
+            check_cancelled()?;
+            let entry = entry?;
+            let path = entry.path();
+            let kind = entry.file_type()?;
+            ensure!(
+                !kind.is_symlink(),
+                "A staged source contains a link: {}",
+                path.display()
+            );
+            if kind.is_dir() {
+                directories.push(path.clone());
+                pending.push_back(path);
+            } else if kind.is_file() {
+                files.push(path);
+            } else {
+                bail!("A staged source is not a regular file: {}", path.display());
+            }
+        }
+    }
+    Ok((directories, files))
+}
 fn add_destination(
     destinations: &mut Destinations,
     path: &str,
@@ -288,28 +319,7 @@ fn plan_operation(
                 vec![],
                 0,
             ));
-            // Walk without following symlinks: extracted staging never contains links.
-            let mut directories = Vec::new();
-            let mut files = Vec::new();
-            for entry in walkdir::WalkDir::new(&source).min_depth(1) {
-                check_cancelled()?;
-                let entry = entry?;
-                ensure!(
-                    !entry.file_type().is_symlink(),
-                    "A staged source contains a link: {}",
-                    entry.path().display()
-                );
-                if entry.file_type().is_dir() {
-                    directories.push(entry.into_path());
-                } else if entry.file_type().is_file() {
-                    files.push(entry.into_path());
-                } else {
-                    bail!(
-                        "A staged source is not a regular file: {}",
-                        entry.path().display()
-                    );
-                }
-            }
+            let (directories, files) = enumerate_tree(&source)?;
             for directory in directories {
                 let relative = directory
                     .strip_prefix(&source)?
@@ -647,7 +657,7 @@ fn create_write_through(path: &Path) -> Result<File> {
     }
     Ok(options.open(path)?)
 }
-fn ensure_file(path: &Path) -> Result<()> {
+pub(crate) fn ensure_file(path: &Path) -> Result<()> {
     ensure!(path.is_file(), "Staged file not found: {}", path.display());
     Ok(())
 }

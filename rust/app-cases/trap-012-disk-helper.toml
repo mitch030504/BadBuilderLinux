@@ -1,4 +1,4 @@
 bin.name = "badbuilder-reference"
-args = ["--disk-helper", "İstanbul"]
+args = ["--disk-helper", "日本語"]
 status.code = 4
 fs.sandbox = true

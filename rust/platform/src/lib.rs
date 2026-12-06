@@ -34,6 +34,12 @@ pub fn revalidate(selected: &DiskIdentity) -> Result<DiskInfo> {
         }
     });
     let Some(current) = current else {
+        if cfg!(windows) {
+            bail!(
+                "The selected USB disk {} is no longer connected or eligible.",
+                selected.device_path
+            )
+        }
         bail!(
             "The selected USB disk {} is disconnected, read-only, or no longer safe to use.",
             selected.device_path
@@ -69,12 +75,7 @@ pub fn finalize(target: &PreparedTarget) -> Result<FinalizeResult> {
     }
     #[cfg(windows)]
     {
-        let _ = target;
-        Ok(FinalizeResult {
-            success: true,
-            still_mounted: false,
-            error: None,
-        })
+        windows::finalize(target)
     }
     #[cfg(not(any(target_os = "linux", windows)))]
     {

@@ -1,6 +1,9 @@
 //! Windows uses WMI for ancestry and Win32 volume locks for exclusive formatting.
-use anyhow::{Context, Result, bail, ensure};
-use badbuilder_core::disks::{DiskIdentity, DiskInfo, PreparedTarget, VolumeInfo, formatter};
+use anyhow::{Context, Result, anyhow, bail, ensure};
+use badbuilder_core::disks::{
+    DiskIdentity, DiskInfo, FinalizeResult, PreparedTarget, VolumeInfo, formatter,
+    windows::{parse_disk_index, select_prepared_drive_letter, to_device_path},
+};
 use serde_json::Value;
 use std::{
     collections::{HashMap, HashSet},
@@ -13,7 +16,10 @@ use std::{
 use windows_sys::Win32::{
     Foundation::{GENERIC_READ, GENERIC_WRITE, INVALID_HANDLE_VALUE},
     Security::{AllocateAndInitializeSid, CheckTokenMembership, FreeSid, SID_IDENTIFIER_AUTHORITY},
-    Storage::FileSystem::{CreateFileW, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING},
+    Storage::FileSystem::{
+        CreateFileW, FILE_SHARE_READ, FILE_SHARE_WRITE, FlushFileBuffers, GetFileSizeEx,
+        OPEN_EXISTING,
+    },
     System::{
         IO::DeviceIoControl,
         Ioctl::{FSCTL_DISMOUNT_VOLUME, FSCTL_LOCK_VOLUME, IOCTL_DISK_UPDATE_PROPERTIES},
@@ -68,17 +74,25 @@ fn system_disks(connection: &WMIConnection) -> Result<HashSet<u64>> {
     );
     Ok(disks)
 }
+/// `GetModernDiskFlags`: without MSFT_Disk the system-disk and read-only flags cannot be
+/// trusted, so no disk is offered rather than guessing.
 fn modern_flags() -> Result<HashMap<u64, Row>> {
-    let connection = WMIConnection::with_namespace_path("ROOT\\Microsoft\\Windows\\Storage")?;
-    Ok(query(
-        &connection,
-        "SELECT Number, IsReadOnly, IsOffline, IsSystem, IsBoot FROM MSFT_Disk",
-    )?
-    .into_iter()
-    .filter_map(|r| number(&r, "Number").map(|n| (n, r)))
-    .collect())
+    let rows = (|| -> Result<Vec<Row>> {
+        let connection = WMIConnection::with_namespace_path("ROOT\\Microsoft\\Windows\\Storage")?;
+        query(
+            &connection,
+            "SELECT Number, IsReadOnly, IsOffline, IsSystem, IsBoot, UniqueId FROM MSFT_Disk",
+        )
+    })()
+    .context(
+        "Windows storage metadata (MSFT_Disk) is unavailable, so no target disks will be offered.",
+    )?;
+    Ok(rows
+        .into_iter()
+        .filter_map(|r| number(&r, "Number").map(|n| (n, r)))
+        .collect())
 }
-fn volumes(connection: &WMIConnection, index: u64) -> Result<Vec<VolumeInfo>> {
+fn volumes(connection: &WMIConnection, index: i64) -> Result<Vec<VolumeInfo>> {
     let partitions = query(
         connection,
         format!(
@@ -115,11 +129,13 @@ fn volumes(connection: &WMIConnection, index: u64) -> Result<Vec<VolumeInfo>> {
     }
     Ok(result)
 }
+fn blank(value: Option<&str>) -> bool {
+    value.is_none_or(|value| value.trim().is_empty())
+}
 pub(super) fn enumerate() -> Result<Vec<DiskInfo>> {
     let connection = WMIConnection::new()?;
     let mut protected = system_disks(&connection)?;
-    // Older Windows installations may not expose MSFT_Disk; Win32 system ancestry remains mandatory.
-    let modern = modern_flags().unwrap_or_default();
+    let modern = modern_flags()?;
     for (number, row) in &modern {
         if flag(row, "IsSystem") || flag(row, "IsBoot") {
             protected.insert(*number);
@@ -128,22 +144,39 @@ pub(super) fn enumerate() -> Result<Vec<DiskInfo>> {
     let mut result = vec![];
     for row in query(&connection, "SELECT * FROM Win32_DiskDrive")? {
         badbuilder_core::runtime::check_cancelled()?;
-        let index = number(&row, "Index").context("Windows returned a disk without an index.")?;
+        // A missing index would otherwise read as 0 and map an unknown disk onto PhysicalDrive0.
+        let Some(index) = number(&row, "Index") else {
+            continue;
+        };
         if protected.contains(&index) {
             continue;
         }
         let device = text(&row, "DeviceID").unwrap_or_else(|| format!(r"\\.\PhysicalDrive{index}"));
         let model = text(&row, "Model").unwrap_or_else(|| format!("Disk {index}"));
         let serial = text(&row, "SerialNumber");
-        let stable = text(&row, "PNPDeviceID");
+        let flags = modern.get(&index);
+        let stable = flags
+            .and_then(|r| text(r, "UniqueId"))
+            .filter(|id| !id.trim().is_empty())
+            .or_else(|| text(&row, "PNPDeviceID"));
         let size = number(&row, "Size").unwrap_or_default();
+        let bytes_per_sector = number(&row, "BytesPerSector").unwrap_or(512);
         let transport = text(&row, "InterfaceType").unwrap_or_default();
         let media = text(&row, "MediaType").unwrap_or_default();
         let removable = transport.eq_ignore_ascii_case("USB")
             || media.to_ascii_lowercase().contains("removable");
-        let read_only = modern.get(&index).is_some_and(|r| flag(r, "IsReadOnly"));
-        let offline = modern.get(&index).is_some_and(|r| flag(r, "IsOffline"));
-        if !removable || read_only || offline || !formatter::is_supported_disk_size(size) {
+        let read_only = flags.is_some_and(|r| flag(r, "IsReadOnly"));
+        let offline = flags.is_some_and(|r| flag(r, "IsOffline"));
+        // The formatter writes a 512-byte-sector BPB that a 4Kn device could not use.
+        if !removable
+            || read_only
+            || offline
+            || bytes_per_sector != 512
+            || !formatter::is_supported_disk_size(size)
+        {
+            continue;
+        }
+        if blank(serial.as_deref()) && blank(stable.as_deref()) {
             continue;
         }
         let identity = DiskIdentity::create(
@@ -160,24 +193,20 @@ pub(super) fn enumerate() -> Result<Vec<DiskInfo>> {
             is_removable: true,
             is_hot_plug: true,
             is_read_only: read_only,
-            volumes: volumes(&connection, index)?,
+            volumes: volumes(&connection, i64::try_from(index)?)?,
         });
     }
     Ok(result)
 }
-fn disk_index(path: &str) -> Result<u64> {
-    let marker = "physicaldrive";
-    let lower = path.to_ascii_lowercase();
-    let offset = lower
-        .rfind(marker)
-        .with_context(|| format!("Unexpected Windows disk path: {path}"))?;
-    path[offset + marker.len()..]
-        .parse()
-        .with_context(|| format!("Unexpected Windows disk path: {path}"))
+fn last_error() -> i32 {
+    std::io::Error::last_os_error().raw_os_error().unwrap_or(0)
 }
-fn open_raw(path: &str, writable: bool) -> Result<File> {
+/// Opens a device or volume path; the error is the Win32 error code.
+fn open_raw(path: &str, writable: bool) -> std::result::Result<File, i32> {
+    if path.contains('\0') {
+        return Err(123); // ERROR_INVALID_NAME
+    }
     let wide: Vec<u16> = path.encode_utf16().chain(Some(0)).collect();
-    ensure!(!path.contains('\0'), "Invalid Windows device path.");
     // SAFETY: NUL-terminated UTF-16 lives through the call; no optional pointers are supplied.
     let handle = unsafe {
         CreateFileW(
@@ -191,13 +220,13 @@ fn open_raw(path: &str, writable: bool) -> Result<File> {
         )
     };
     if handle == INVALID_HANDLE_VALUE {
-        return Err(std::io::Error::last_os_error())
-            .with_context(|| format!("Could not open {path}"));
+        return Err(last_error());
     }
     // SAFETY: CreateFileW returned a fresh, valid owned handle; File will close it exactly once.
     Ok(unsafe { File::from_raw_handle(handle) })
 }
-fn ioctl(file: &File, code: u32, description: &str) -> Result<()> {
+/// Runs an IOCTL without buffers; the error is the Win32 error code.
+fn ioctl(file: &File, code: u32) -> std::result::Result<(), i32> {
     let mut returned = 0;
     // SAFETY: file owns a live handle; these IOCTLs have no input/output buffers; returned is writable.
     let ok = unsafe {
@@ -212,65 +241,141 @@ fn ioctl(file: &File, code: u32, description: &str) -> Result<()> {
             ptr::null_mut(),
         )
     };
-    if ok == 0 {
-        return Err(std::io::Error::last_os_error()).with_context(|| description.to_owned());
-    }
-    Ok(())
+    if ok == 0 { Err(last_error()) } else { Ok(()) }
 }
-fn drive_letters(index: u64) -> Result<Vec<String>> {
-    let connection = WMIConnection::new()?;
-    Ok(volumes(&connection, index)?
-        .into_iter()
-        .flat_map(|v| v.mount_points)
-        .map(|p| p.trim_end_matches('\\').to_owned())
+/// `GetVolumeAccessPaths`: every access path (drive letters, mounted folders, volume GUIDs) of
+/// the disk's partitions.
+fn volume_access_paths(index: i32) -> Result<Vec<String>> {
+    let connection = WMIConnection::with_namespace_path("ROOT\\Microsoft\\Windows\\Storage")?;
+    let rows = query(
+        &connection,
+        format!("SELECT AccessPaths FROM MSFT_Partition WHERE DiskNumber = {index}"),
+    )?;
+    Ok(rows
+        .iter()
+        .filter_map(|row| row.get("AccessPaths").and_then(Value::as_array))
+        .flatten()
+        .filter_map(Value::as_str)
+        .filter(|path| !path.trim().is_empty())
+        .map(str::to_owned)
         .collect())
+}
+/// `VolumeLock.Create`: an exclusive lock and dismount, held until the format is done.
+fn lock_volume(access_path: &str) -> Result<File> {
+    let handle = open_raw(&to_device_path(access_path), true).map_err(|code| {
+        anyhow!("Could not open volume {access_path} for locking. Win32 error {code}.")
+    })?;
+    ioctl(&handle, FSCTL_LOCK_VOLUME).map_err(|code| {
+        anyhow!(
+            "Could not lock volume {access_path}. Close applications using it and retry. Win32 error {code}."
+        )
+    })?;
+    ioctl(&handle, FSCTL_DISMOUNT_VOLUME)
+        .map_err(|code| anyhow!("Could not dismount volume {access_path}. Win32 error {code}."))?;
+    Ok(handle)
+}
+/// `RefreshAndFindDriveLetterAsync`: the disk is revalidated on every attempt, so a replacement
+/// device reusing the formatted disk's index can never become the copy destination.
+fn refresh_and_find_drive_letter(expected: &DiskIdentity) -> Result<PathBuf> {
+    let revalidated = crate::revalidate(expected)?;
+    let device = revalidated.device_path().to_owned();
+    let index = parse_disk_index(&device)?;
+    {
+        let handle = open_raw(&device, false)
+            .map_err(|code| anyhow!("Could not refresh {device}. Win32 error {code}."))?;
+        ioctl(&handle, IOCTL_DISK_UPDATE_PROPERTIES).map_err(|code| {
+            anyhow!("Could not refresh the partition table for {device}. Win32 error {code}.")
+        })?;
+    }
+    for _ in 0..20 {
+        let current = crate::revalidate(expected)?;
+        let current_index = parse_disk_index(current.device_path())?;
+        let connection = WMIConnection::new()?;
+        if let Some(root) =
+            select_prepared_drive_letter(&volumes(&connection, i64::from(current_index))?)?
+        {
+            return Ok(PathBuf::from(root));
+        }
+        thread::sleep(Duration::from_millis(250));
+    }
+    bail!(
+        "PhysicalDrive{index} was formatted, but Windows did not expose exactly one FAT32 BADUPDATE volume with a drive letter."
+    )
 }
 pub(super) fn prepare(selected: &DiskIdentity) -> Result<PreparedTarget> {
     let current = crate::revalidate(selected)?;
-    let index = disk_index(current.device_path())?;
+    let index = parse_disk_index(current.device_path())?;
+    let access_paths = volume_access_paths(index)?;
+    let partitions = volumes(&WMIConnection::new()?, i64::from(index))?.len();
+    ensure!(
+        partitions == 0 || !access_paths.is_empty(),
+        "Windows did not report any volume access paths for {}, so its volumes cannot be locked.",
+        current.device_path()
+    );
     let mut locks = vec![];
-    for letter in drive_letters(index)? {
-        let handle = open_raw(&format!(r"\\.\{}", letter.trim_end_matches('\\')), true)?;
-        ioctl(
-            &handle,
-            FSCTL_LOCK_VOLUME,
-            &format!("Could not lock volume {letter}. Close applications using it and retry."),
-        )?;
-        ioctl(
-            &handle,
-            FSCTL_DISMOUNT_VOLUME,
-            &format!("Could not dismount volume {letter}"),
-        )?;
-        locks.push(handle);
+    for access_path in &access_paths {
+        locks.push(lock_volume(access_path)?);
     }
+    // Revalidated after every volume is locked, to narrow disconnect and replug races.
     crate::revalidate(selected)?;
     {
-        let mut raw = open_raw(current.device_path(), true)?;
+        let mut raw = open_raw(current.device_path(), true).map_err(|code| {
+            anyhow!(
+                "Could not open {} for writing. Win32 error {code}.",
+                current.device_path()
+            )
+        })?;
+        // The handle, not WMI, decides the size: a counterfeit-capacity stick reports more than
+        // it can address.
+        let mut actual = 0i64;
+        // SAFETY: raw owns a live handle and actual is writable for the call.
+        let ok = unsafe { GetFileSizeEx(raw.as_raw_handle(), &mut actual) };
+        ensure!(
+            ok != 0 && u64::try_from(actual).ok() == Some(current.size()),
+            "The size of {} changed after it was selected. Select the disk again.",
+            current.device_path()
+        );
         formatter::format_fat32(&mut raw, current.size())?;
         raw.sync_all()?;
     }
     drop(locks);
-    {
-        let raw = open_raw(&format!(r"\\.\PhysicalDrive{index}"), false)?;
-        ioctl(
-            &raw,
-            IOCTL_DISK_UPDATE_PROPERTIES,
-            &format!("Could not refresh the partition table for PhysicalDrive{index}"),
-        )?;
-    }
-    for _ in 0..20 {
-        if let Some(letter) = drive_letters(index)?.first() {
-            return Ok(PreparedTarget {
-                mount_root: PathBuf::from(format!("{letter}\\")),
-                identity: current.identity,
-                backend: "windows".into(),
-                cleanup_token: String::new(),
-                requires_finalize: false,
-            });
+    let mount_root = refresh_and_find_drive_letter(&current.identity)?;
+    Ok(PreparedTarget {
+        mount_root,
+        identity: current.identity,
+        backend: "windows".into(),
+        cleanup_token: uuid::Uuid::new_v4().simple().to_string(),
+        requires_finalize: true,
+    })
+}
+/// Flushes the prepared volume so every write reaches the stick before it is ejected.
+pub(super) fn finalize(target: &PreparedTarget) -> Result<FinalizeResult> {
+    let mount = target.mount_root.to_string_lossy();
+    let failed = |error: String| FinalizeResult {
+        success: false,
+        still_mounted: false,
+        error: Some(error),
+    };
+    let handle = match open_raw(&to_device_path(&mount), true) {
+        Ok(handle) => handle,
+        Err(code) => {
+            return Ok(failed(format!(
+                "Could not open {mount} to flush it. Win32 error {code}."
+            )));
         }
-        thread::sleep(Duration::from_millis(250));
+    };
+    // SAFETY: handle owns a live volume handle for the duration of the call.
+    if unsafe { FlushFileBuffers(handle.as_raw_handle()) } == 0 {
+        return Ok(failed(format!(
+            "Could not flush {mount}. Win32 error {}.",
+            last_error()
+        )));
     }
-    bail!("PhysicalDrive{index} was formatted, but Windows did not assign it a drive letter.")
+    Ok(FinalizeResult {
+        success: true,
+        still_mounted: false,
+        error: None,
+    })
 }
 pub(super) fn is_administrator() -> Result<bool> {
     let nt = SID_IDENTIFIER_AUTHORITY {

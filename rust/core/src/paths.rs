@@ -66,7 +66,8 @@ pub fn full_path(path: &Path) -> Result<PathBuf> {
     Ok(output)
 }
 
-fn ordinal_fold(value: &str) -> String {
+/// `OrdinalIgnoreCase` folding: each character upper-cased on its own, never expanded.
+pub fn ordinal_fold(value: &str) -> String {
     value
         .chars()
         .map(|character| {

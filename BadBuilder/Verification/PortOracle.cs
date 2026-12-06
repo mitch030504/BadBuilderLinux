@@ -73,6 +73,24 @@ public static class PortOracle
             "install" => root.TryGetProperty("artifacts", out JsonElement artifacts) &&
                 artifacts.ValueKind == JsonValueKind.Array && artifacts.EnumerateArray().All(ValidArtifact) &&
                 ValidInstallSettings(root),
+            "win_index" or "win_device" => StringField(root, "path", nullable: false),
+            "win_select" => root.TryGetProperty("volumes", out JsonElement volumes) && volumes.ValueKind == JsonValueKind.Array &&
+                volumes.EnumerateArray().All(volume => volume.ValueKind == JsonValueKind.Object &&
+                    StringField(volume, "fs", nullable: true) && StringField(volume, "label", nullable: true) && StringArray(volume, "mounts")),
+            "staged_launch" => ValidArtifacts(root) && IntegerField(root, "launch", wide: false) &&
+                root.GetProperty("launch").GetInt32() >= 0 && root.GetProperty("launch").GetInt32() < root.GetProperty("artifacts").GetArrayLength() &&
+                IntegerField(root, "bootstrap", wide: false) && root.GetProperty("bootstrap").GetInt32() >= -1 &&
+                root.GetProperty("bootstrap").GetInt32() < root.GetProperty("artifacts").GetArrayLength() &&
+                StringField(root, "entry", nullable: true) && StringField(root, "xbox", nullable: true),
+            "peer_pressure" => ValidArtifacts(root) && root.TryGetProperty("entries", out JsonElement entries) &&
+                entries.ValueKind == JsonValueKind.Array && entries.GetArrayLength() == root.GetProperty("artifacts").GetArrayLength() &&
+                entries.EnumerateArray().All(entry => entry.ValueKind is JsonValueKind.String or JsonValueKind.Null) &&
+                root.TryGetProperty("included", out JsonElement included) && included.ValueKind == JsonValueKind.Array &&
+                included.GetArrayLength() == entries.GetArrayLength() &&
+                included.EnumerateArray().All(value => value.ValueKind is JsonValueKind.True or JsonValueKind.False) &&
+                IntegerField(root, "launch", wide: false) && root.GetProperty("launch").GetInt32() >= -1 &&
+                root.GetProperty("launch").GetInt32() < entries.GetArrayLength() &&
+                root.TryGetProperty("installer", out JsonElement installerFiles) && ValidFiles(installerFiles),
             "catalog_install" => IntegerField(root, "exploit", wide: false) && IntegerField(root, "bootstrap", wide: false) &&
                 BooleanField(root, "firmware") && BooleanField(root, "homebrew") &&
                 root.TryGetProperty("staging", out JsonElement staging) && staging.ValueKind == JsonValueKind.Object &&
@@ -215,6 +233,61 @@ public static class PortOracle
                         Operations(artifact.GetProperty("operations")), ArtifactPriority.Homebrew, null, Layout(artifact.GetProperty("layout"))))];
                 JsonElement[] files = [..root.GetProperty("artifacts").EnumerateArray().Select(artifact => artifact.GetProperty("files"))];
                 return RunInstall(artifacts, index => files[index], root);
+            }
+#pragma warning disable CA1416 // Pure helpers of the Windows backend; they call no Windows API.
+            case "win_index":
+                return Text(WindowsDiskBackend.ParseDiskIndex(Required("path")).ToString(CultureInfo.InvariantCulture));
+            case "win_device":
+                return Text(WindowsDiskBackend.ToDevicePath(Required("path")));
+            case "win_select":
+                return Text(WindowsDiskBackend.SelectPreparedDriveLetter([..root.GetProperty("volumes").EnumerateArray().Select(volume =>
+                    new VolumeInfo("Disk #1, Partition #0", "part", OptionalString(volume, "fs"), OptionalString(volume, "label"),
+                        [..volume.GetProperty("mounts").EnumerateArray().Select(mount => mount.GetString()!)]))]));
+#pragma warning restore CA1416
+            case "staged_launch":
+            {
+                ArtifactDefinition[] artifacts = Artifacts(root);
+                return RunStaged(root, [..artifacts.Select((artifact, index) => (artifact, "a" + index.ToString(CultureInfo.InvariantCulture),
+                    root.GetProperty("artifacts")[index].GetProperty("files")))], staged =>
+                {
+                    HomebrewEntry launch = new(artifacts[root.GetProperty("launch").GetInt32()], EntryPointRelativePath: Value("entry"));
+                    string relative = LaunchIniService.ValidateStagedEntryPoint(staged, launch);
+                    string xbox = Value("xbox") ?? XboxPath.Combine("Usb", [..relative.Split('/')]);
+                    int bootstrap = root.GetProperty("bootstrap").GetInt32();
+                    bool configured = LaunchIniService.ConfigureStagedLaunchAsync(staged, bootstrap < 0 ? "none" : artifacts[bootstrap].ID,
+                        launch, xbox, CancellationToken.None).GetAwaiter().GetResult();
+                    return relative + "\n" + xbox + "\n" + (configured ? "configured" : "absent");
+                });
+            }
+            case "peer_pressure":
+            {
+                ArtifactDefinition[] artifacts = Artifacts(root);
+                ArtifactDefinition installer = ArtifactCatalog.Exploits[ExploitOption.PeerPressure];
+                (ArtifactDefinition, string, JsonElement)[] items =
+                [
+                    (installer, installer.ID, root.GetProperty("installer")),
+                    ..artifacts.Select((artifact, index) => (artifact, "a" + index.ToString(CultureInfo.InvariantCulture),
+                        root.GetProperty("artifacts")[index].GetProperty("files"))),
+                ];
+                return RunStaged(root, items, staged =>
+                {
+                    BuilderConfig config = new([]) { SelectedExploit = ExploitOption.PeerPressure };
+                    HomebrewEntry[] entries = [..artifacts.Select((artifact, index) =>
+                        new HomebrewEntry(artifact, EntryPointRelativePath: root.GetProperty("entries")[index].GetString()))];
+                    for (int index = 0; index < entries.Length; index++)
+                    {
+                        if (root.GetProperty("included")[index].GetBoolean())
+                            config.Homebrew.Add(entries[index]);
+                    }
+                    int launch = root.GetProperty("launch").GetInt32();
+                    if (launch >= 0)
+                        config.LaunchHomebrew = entries[launch];
+                    return string.Join('\n', PeerPressureHomebrewService.PrepareArtifacts(config, staged).Select(item =>
+                        item.Artifact.ID + "@" + Path.GetFileName(item.StagingPath) + string.Concat((item.Artifact.Operations ?? []).Select(operation =>
+                            "\n  " + string.Join('|', ((int)operation.Kind).ToString(CultureInfo.InvariantCulture), operation.DestinationPath,
+                                operation.SourcePath ?? "-", Convert.ToHexString(Encoding.UTF8.GetBytes(operation.Contents ?? "")),
+                                string.Join(',', operation.AllowedOverwritePaths ?? []), string.Join(',', operation.OptionalOverwritePaths ?? []))))));
+                });
             }
             case "catalog_install":
             {
@@ -707,6 +780,53 @@ public static class PortOracle
 
     private static string? OptionalString(JsonElement root, string name) =>
         root.TryGetProperty(name, out JsonElement value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
+
+    private static bool ValidArtifacts(JsonElement root) =>
+        root.TryGetProperty("artifacts", out JsonElement artifacts) && artifacts.ValueKind == JsonValueKind.Array &&
+        artifacts.EnumerateArray().All(ValidArtifact);
+
+    private static ArtifactDefinition[] Artifacts(JsonElement root) =>
+    [
+        ..root.GetProperty("artifacts").EnumerateArray().Select((artifact, index) =>
+            new ArtifactDefinition("a" + index.ToString(CultureInfo.InvariantCulture), artifact.GetProperty("name").GetString()!, "", "", null,
+                Operations(artifact.GetProperty("operations")), ArtifactPriority.Homebrew, null, Layout(artifact.GetProperty("layout")))),
+    ];
+
+    // Stages each item's files under staging/<folder>, runs the operation on the staged list and
+    // describes the staging tree afterwards. Every failure is reported alike, as the app shows it.
+    private static string RunStaged(
+        JsonElement root,
+        IReadOnlyList<(ArtifactDefinition Artifact, string Folder, JsonElement Files)> items,
+        Func<IReadOnlyList<(ArtifactDefinition Artifact, string StagingPath)>, string> operation)
+    {
+        string work = Directory.CreateTempSubdirectory("portoracle-").FullName;
+        try
+        {
+            string stagingRoot = Path.Combine(work, "staging");
+            List<(ArtifactDefinition Artifact, string StagingPath)> staged = [];
+            foreach ((ArtifactDefinition artifact, string folder, JsonElement files) in items)
+            {
+                string staging = Path.Combine(stagingRoot, folder);
+                Directory.CreateDirectory(staging);
+                WriteFiles(staging, files, work);
+                staged.Add((artifact, staging));
+            }
+            string result;
+            try
+            {
+                result = operation(staged);
+            }
+            catch (Exception)
+            {
+                return "error:operation";
+            }
+            return Text(result.Replace(work, "<work>", StringComparison.Ordinal) + "\n--\n" + DescribeTree(stagingRoot));
+        }
+        finally
+        {
+            Directory.Delete(work, recursive: true);
+        }
+    }
 
     private static bool ValidInstallSettings(JsonElement root) =>
         root.TryGetProperty("extra", out JsonElement extra) && ValidOperations(extra) &&

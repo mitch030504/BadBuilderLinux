@@ -171,4 +171,84 @@ def inputs():
         install(f'cluster-estimate-{capacity}', [names], capacity=capacity, execute=False)
     for mount in ['mounted', 'unmounted', 'lost']:
         install(f'mount-{mount}', [first], mount=mount)
+    cases.extend(staged_launch_inputs())
+    cases.extend(peer_pressure_inputs())
+    return cases
+
+
+def staged_launch_inputs():
+    """The default homebrew written into the staged launch.ini before planning."""
+    cases = []
+    ini = '[Paths]\nDefault = Usb:\\Old\\old.xex\n'
+    aurora = {'name': 'Aurora', 'layout': None, 'files': [['Aurora.xex', 'aurora'], ['Data/skin.bin', 's'], ['bin/App.xex', 'a']],
+              'operations': [op(COPY_DIRECTORY, 'Apps/Aurora', '.')]}
+    xeunshackle = {'name': 'XeUnshackle', 'layout': None,
+                   'files': [['XeUnshackle/launch.ini', ini], ['XeUnshackle/BadUpdatePayload/default.xex', 'x']],
+                   'operations': [op(COPY_DIRECTORY, '.', '<SUBFOLDER>/.', optional=['BadUpdatePayload/default.xex'])]}
+    maximum = {'name': 'XeUnshackle Max', 'layout': None,
+               'files': [['Max/launch.ini', ini], ['Max/BadUpdatePayload/default.xex', 'm']],
+               'operations': [op(COPY_DIRECTORY, 'BadUpdatePayload', '<SUBFOLDER>/BadUpdatePayload'),
+                              op(COPY_FILE, 'launch.ini', '<SUBFOLDER>/launch.ini')]}
+
+    def case(name, artifacts, launch=0, bootstrap=1, entry='Aurora.xex', xbox=None):
+        cases.append(dict(op='staged_launch', artifacts=artifacts, launch=launch, bootstrap=bootstrap, entry=entry, xbox=xbox,
+                          case='staged-' + name))
+
+    case('xeunshackle', [aurora, xeunshackle])
+    case('xeunshackle-max', [aurora, maximum])
+    case('nested-entry', [aurora, xeunshackle], entry='bin\\App.xex')
+    case('no-bootstrap', [aurora], bootstrap=-1)
+    case('bootstrap-without-ini', [aurora, dict(xeunshackle, files=[['XeUnshackle/readme.txt', 'r']])])
+    case('two-candidates', [aurora, dict(maximum, operations=maximum['operations'] + [op(COPY_DIRECTORY, '.', '<SUBFOLDER>')])])
+    case('same-candidate-twice', [aurora, dict(maximum, operations=maximum['operations'] + [op(COPY_FILE, 'LAUNCH.INI', '<SUBFOLDER>/launch.ini')])])
+    for entry in [None, '', '  ', 'missing.xex', '../Aurora.xex', 'Data', 'CON.xex', 'a' * 250 + '.xex']:
+        case(f'entry-{entry!r}', [aurora, xeunshackle], entry=entry)
+    case('two-directories', [dict(aurora, operations=aurora['operations'] + [op(COPY_DIRECTORY, 'Apps/Other', 'Data')]), xeunshackle])
+    case('no-directory', [dict(aurora, operations=[op(COPY_FILE, 'Apps/Aurora.xex', 'Aurora.xex')]), xeunshackle])
+    case('root-destination', [dict(aurora, operations=[op(COPY_DIRECTORY, '.', '.')]), xeunshackle])
+    case('subfolder-source', [dict(aurora, files=[['Aurora-1.0/Aurora.xex', 'a']], operations=[op(COPY_DIRECTORY, 'Apps/Aurora', '<SUBFOLDER>')]),
+                              xeunshackle])
+    for xbox in ['Usb:\\Apps\\Aurora\\Aurora.xex', 'Usb:\\APPS\\aurora\\AURORA.XEX', 'Hdd1:\\Apps\\Aurora\\Aurora.xex',
+                 'Usb:\\Apps\\Other\\Aurora.xex', 'Usb:;\\Apps\\Aurora\\Aurora.xex', 'Apps/Aurora/Aurora.xex']:
+        case(f'xbox-{xbox}', [aurora, xeunshackle], xbox=xbox)
+    for name, text in [('crlf', '[Paths]\r\nDefault = Usb:\\Old.xex\r\n'), ('no-paths', '[Other]\nX = 1\n'),
+                       ('two-defaults', '[Paths]\nDefault = a\nDefault = b\n'), ('empty', '')]:
+        case(f'ini-{name}', [aurora, dict(xeunshackle, files=[['XeUnshackle/launch.ini', text]])])
+    return cases
+
+
+def peer_pressure_inputs():
+    """Homebrew packaged as Peer Pressure installer extras in SoftmodExtras.ini."""
+    cases = []
+    extras = 'BadUpdatePayload/SoftmodExtras/SoftmodExtras.ini'
+    installer = [[extras, '[Xell]\r\nCategory = "Tools"\r\nName = "XeLL"\r\n'], ['BadUpdatePayload/default.xex', 'pp']]
+    aurora = {'name': 'Aurora', 'layout': None, 'files': [['Aurora.xex', 'aurora'], ['Skins/Default/skin.xzp', 's'], ['bin/App.xex', 'a']],
+              'operations': [op(COPY_DIRECTORY, 'Apps/Aurora', '.')]}
+    xexmenu = {'name': 'XeXMenu', 'layout': None, 'files': [['Apps/XeXMenu/default.xex', 'x']],
+               'operations': [op(COPY_DIRECTORY, 'Apps/XeXMenu', 'Apps/XeXMenu')]}
+
+    def case(name, artifacts, entries=None, included=None, launch=-1, files=installer):
+        entries = entries if entries is not None else [None] * len(artifacts)
+        included = included if included is not None else [True] * len(artifacts)
+        cases.append(dict(op='peer_pressure', artifacts=artifacts, entries=entries, included=included, launch=launch,
+                          installer=files, case='peer-' + name))
+
+    case('no-extras', [aurora], included=[False])
+    case('two-extras', [aurora, xexmenu])
+    case('dashboard', [aurora, xexmenu], entries=['Aurora.xex', None], launch=0)
+    case('nested-dashboard', [aurora, xexmenu], entries=['bin/App.xex', None], launch=0)
+    case('dashboard-excluded', [aurora, xexmenu], entries=['Aurora.xex', None], included=[False, True], launch=0)
+    for entry in [None, ' ', 'missing.xex', '../x.xex']:
+        case(f'dashboard-entry-{entry!r}', [aurora], entries=[entry], launch=0)
+    for name in ['Say "hi"', 'Tab\tName', ' ', 'Émulateur', 'Bell\x07']:
+        case(f'name-{name!r}', [dict(aurora, name=name)])
+    case('two-operations', [dict(aurora, operations=aurora['operations'] + [op(WRITE_FILE, 'x.txt', contents='x')])])
+    case('copy-file-only', [dict(aurora, operations=[op(COPY_FILE, 'Apps/Aurora.xex', 'Aurora.xex')])])
+    case('subfolder-source', [dict(aurora, operations=[op(COPY_DIRECTORY, 'Apps/Aurora', '<SUBFOLDER>')])])
+    case('long-file', [dict(aurora, files=aurora['files'] + [['f' * 43 + '.bin', 'x']])])
+    case('long-destination', [dict(aurora, operations=[op(COPY_DIRECTORY, 'Apps/' + 'd' * 43, '.')])])
+    case('deep-destination', [dict(aurora, operations=[op(COPY_DIRECTORY, '/'.join(['level' + str(i) * 30 for i in range(7)]), '.')])])
+    case('missing-ini', [aurora], files=[['BadUpdatePayload/default.xex', 'pp']])
+    for name, text in [('bom', '\ufeff[Xell]\r\n'), ('no-newline', '[Xell]'), ('unicode', '[Ünï]\r\nName = "é"\r\n')]:
+        case(f'ini-{name}', [aurora], files=[[extras, text]])
     return cases

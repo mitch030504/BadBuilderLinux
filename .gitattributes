@@ -16,3 +16,6 @@
 *.rar binary
 *.bin binary
 *.xex binary
+
+# Recorded cases are byte-exact: their stdin and expected output must never be normalized.
+rust/app-cases/** -text

@@ -1,15 +1,15 @@
 {
   "unit": "BadBuilder/Verification/PortOracle.cs",
   "files": 1,
-  "fingerprint": "e6c433f83e64d69b",
+  "fingerprint": "71613e80565b4c50",
   "loosened": {
     "float_tolerance": null,
     "ignore_key_order": false,
     "messages": false
   },
-  "cases": 1594,
-  "cases_hash": "dd4df21019dcdd4f",
-  "generated": 1594,
+  "cases": 1851,
+  "cases_hash": "d16a78771b5a322d",
+  "generated": 1851,
   "dropped": 0,
   "inapplicable": 0
 }

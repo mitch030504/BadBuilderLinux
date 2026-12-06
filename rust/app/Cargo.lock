@@ -113,13 +113,14 @@ checksum = "f2032f911046de80f0a198e0901378627c33f59ea0ac00e363d481118bd70a53"
 
 [[package]]
 name = "badbuilder"
-version = "2.2.0"
+version = "2.5.0"
 dependencies = [
  "anyhow",
  "badbuilder-platform",
  "clap",
  "console",
  "dialoguer",
+ "embed-manifest",
  "portoracle-rs",
  "tempfile",
  "trycmd",
@@ -128,7 +129,7 @@ dependencies = [
 
 [[package]]
 name = "badbuilder-core"
-version = "2.2.0"
+version = "2.5.0"
 dependencies = [
  "anyhow",
  "bzip2",
@@ -148,13 +149,12 @@ dependencies = [
  "tar",
  "tempfile",
  "uuid",
- "walkdir",
  "zip",
 ]
 
 [[package]]
 name = "badbuilder-platform"
-version = "2.2.0"
+version = "2.5.0"
 dependencies = [
  "anyhow",
  "badbuilder-core",
@@ -587,6 +587,12 @@ name = "either"
 version = "1.19.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0e9c71c2167ca323c882b99918929403426e2373ea17242ff5653e0d5e1058be"
+
+[[package]]
+name = "embed-manifest"
+version = "1.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ba92c8f4591bf29f89716b45e5f5f56577adbb81426e5620c6e994da7c88bb7a"
 
 [[package]]
 name = "encode_unicode"

@@ -1,9 +1,11 @@
 pub mod archive;
 pub mod catalog;
+pub mod cleanup_store;
 pub mod disks;
 pub mod download;
 pub mod install;
 pub mod launch_ini;
 pub mod models;
 pub mod paths;
+pub mod peer_pressure;
 pub mod runtime;

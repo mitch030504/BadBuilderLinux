@@ -1,5 +1,14 @@
-use anyhow::{Result, bail};
-use std::{fs, path::Path};
+use crate::install::{ensure_file, resolve_staged_source};
+use crate::models::{Artifact, Homebrew, OperationKind};
+use crate::paths::{
+    full_path, normalize_relative_path, ordinal_fold, ordinal_ignore_case_eq, resolve_inside,
+    validate_fat_relative_path,
+};
+use anyhow::{Context, Result, bail, ensure};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
 
 #[derive(Clone, Copy)]
 enum Encoding {
@@ -33,6 +42,133 @@ fn validate_default_path(path: &str) -> Result<()> {
         );
     }
     Ok(())
+}
+
+fn staged_index(staged: &[(Artifact, PathBuf)], id: &str) -> Option<usize> {
+    staged.iter().position(|(artifact, _)| artifact.id == id)
+}
+
+/// `ValidateStagedEntryPoint`: the default homebrew's entry point as the plan will install it,
+/// checked against the staged files rather than derived from the display name.
+pub fn validate_staged_entry_point(
+    staged: &[(Artifact, PathBuf)],
+    launch: &Homebrew,
+) -> Result<String> {
+    let id = &launch.artifact.id;
+    let index = staged_index(staged, id)
+        .with_context(|| format!("The selected homebrew artifact was not staged: {id}"))?;
+    let (artifact, staging) = &staged[index];
+    let mut copy = None;
+    for operation in &artifact.operations {
+        if operation.kind != OperationKind::CopyDirectory {
+            continue;
+        }
+        ensure!(
+            copy.is_none(),
+            "{} has more than one directory installation operation.",
+            artifact.name
+        );
+        copy = Some(operation);
+    }
+    let copy =
+        copy.with_context(|| format!("{} does not install a homebrew directory.", artifact.name))?;
+    let source = resolve_staged_source(staging, copy)?;
+    ensure!(
+        source.is_dir(),
+        "Expected staged directory was not found: {}",
+        source.display()
+    );
+    let entry_point = launch
+        .entry_point
+        .as_deref()
+        .filter(|path| !path.trim().is_empty())
+        .context("The selected default homebrew has no valid entry point.")?;
+    let entry_point = normalize_relative_path(entry_point)?;
+    validate_fat_relative_path(&entry_point)?;
+    ensure_file(&resolve_inside(&source, &entry_point)?)?;
+    let destination = normalize_relative_path(&copy.destination)?;
+    let installed = if destination == "." {
+        entry_point
+    } else {
+        format!("{destination}/{entry_point}")
+    };
+    validate_fat_relative_path(&installed)?;
+    Ok(installed)
+}
+
+/// `FindStagedLaunchIni`: the staged launch.ini the bootstrap installs at the stick's root.
+pub fn find_staged_launch_ini(
+    staged: &[(Artifact, PathBuf)],
+    bootstrap_id: &str,
+) -> Result<Option<PathBuf>> {
+    let Some(index) = staged_index(staged, bootstrap_id) else {
+        return Ok(None);
+    };
+    let (bootstrap, staging) = &staged[index];
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    let mut add = |candidate: PathBuf| -> Result<()> {
+        if candidate.is_file() {
+            let candidate = full_path(&candidate)?;
+            let text = candidate.to_string_lossy().into_owned();
+            let seen = candidates.iter().any(|existing| {
+                let existing = existing.to_string_lossy();
+                if cfg!(windows) {
+                    ordinal_ignore_case_eq(&existing, &text)
+                } else {
+                    existing == text
+                }
+            });
+            if !seen {
+                candidates.push(candidate);
+            }
+        }
+        Ok(())
+    };
+    for operation in &bootstrap.operations {
+        if operation.kind == OperationKind::CopyFile
+            && ordinal_ignore_case_eq(
+                &normalize_relative_path(&operation.destination)?,
+                "launch.ini",
+            )
+        {
+            add(resolve_staged_source(staging, operation)?)?;
+        } else if operation.kind == OperationKind::CopyDirectory
+            && normalize_relative_path(&operation.destination)? == "."
+        {
+            add(resolve_staged_source(staging, operation)?.join("launch.ini"))?;
+        }
+    }
+    ensure!(
+        candidates.len() <= 1,
+        "Multiple staged launch.ini candidates were found for {}: {}",
+        bootstrap.name,
+        candidates
+            .iter()
+            .map(|candidate| candidate.to_string_lossy().into_owned())
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
+    Ok(candidates.into_iter().next())
+}
+
+/// `ConfigureStagedLaunchAsync`: points the staged launch.ini at the default homebrew before
+/// planning, so the plan copies the configured file. `false` when the bootstrap has none.
+pub fn configure_staged_launch(
+    staged: &[(Artifact, PathBuf)],
+    bootstrap_id: &str,
+    launch: &Homebrew,
+    default_xbox_path: &str,
+) -> Result<bool> {
+    let validated = validate_staged_entry_point(staged, launch)?;
+    let suffix = validated.replace('/', "\\");
+    ensure!(
+        ordinal_fold(default_xbox_path).ends_with(&ordinal_fold(&suffix)),
+        "The launch path {default_xbox_path} does not match the planned install path {validated}."
+    );
+    let Some(ini) = find_staged_launch_ini(staged, bootstrap_id)? else {
+        return Ok(false);
+    };
+    update_default(&ini, default_xbox_path)
 }
 
 pub fn update_default(path: &Path, default_xbox_path: &str) -> Result<bool> {

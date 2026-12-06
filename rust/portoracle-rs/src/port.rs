@@ -6,10 +6,10 @@ pub use badbuilder_core as core;
 use badbuilder_core::{
     archive, catalog, disks, download, install, launch_ini,
     models::{
-        Artifact, Bootstrap, Exploit, Layout, Operation, OperationKind, Priority, ReleasePolicy,
-        Source,
+        Artifact, Bootstrap, Exploit, Homebrew, Layout, Operation, OperationKind, Priority,
+        ReleasePolicy, Source,
     },
-    paths,
+    paths, peer_pressure,
 };
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -208,6 +208,47 @@ fn valid(root: &Value) -> bool {
                 .and_then(Value::as_array)
                 .is_some_and(|artifacts| artifacts.iter().all(valid_artifact))
                 && valid_install_settings(root)
+        }
+        "win_index" | "win_device" => string_field(root, "path", false),
+        "win_select" => root["volumes"].as_array().is_some_and(|volumes| {
+            volumes.iter().all(|volume| {
+                volume.is_object()
+                    && string_field(volume, "fs", true)
+                    && string_field(volume, "label", true)
+                    && array_field(volume, "mounts")
+            })
+        }),
+        "staged_launch" => {
+            let count = artifact_count(root);
+            valid_artifacts(root)
+                && integer_field(root, "launch", false)
+                && root["launch"]
+                    .as_i64()
+                    .is_some_and(|launch| (0..count).contains(&launch))
+                && integer_field(root, "bootstrap", false)
+                && root["bootstrap"]
+                    .as_i64()
+                    .is_some_and(|index| (-1..count).contains(&index))
+                && string_field(root, "entry", true)
+                && string_field(root, "xbox", true)
+        }
+        "peer_pressure" => {
+            let count = artifact_count(root);
+            valid_artifacts(root)
+                && root["entries"].as_array().is_some_and(|entries| {
+                    entries.len() as i64 == count
+                        && entries
+                            .iter()
+                            .all(|entry| entry.is_string() || entry.is_null())
+                })
+                && root["included"].as_array().is_some_and(|included| {
+                    included.len() as i64 == count && included.iter().all(Value::is_boolean)
+                })
+                && integer_field(root, "launch", false)
+                && root["launch"]
+                    .as_i64()
+                    .is_some_and(|launch| (-1..count).contains(&launch))
+                && root.get("installer").is_some_and(valid_files)
         }
         "catalog_install" => {
             integer_field(root, "exploit", false)
@@ -581,6 +622,140 @@ pub fn execute(input: Option<String>) -> Result<String, String> {
             root["max_entries"].as_i64().unwrap_or_default(),
             root["max_bytes"].as_i64().unwrap_or_default(),
         ),
+        "win_index" => disks::windows::parse_disk_index(string(&root, "path")).map_or_else(
+            |_| error("BadBuilder.Services.Disks.DiskSafetyException"),
+            |index| text(&index.to_string()),
+        ),
+        "win_device" => text(&disks::windows::to_device_path(string(&root, "path"))),
+        "win_select" => {
+            let volumes: Vec<disks::VolumeInfo> = root["volumes"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|volume| disks::VolumeInfo {
+                    device_path: "Disk #1, Partition #0".into(),
+                    kind: "part".into(),
+                    file_system: optional(volume, "fs").map(str::to_owned),
+                    label: optional(volume, "label").map(str::to_owned),
+                    mount_points: strings(volume, "mounts"),
+                })
+                .collect();
+            disks::windows::select_prepared_drive_letter(&volumes).map_or_else(
+                |_| error("BadBuilder.Services.Disks.DiskSafetyException"),
+                |root| root.as_deref().map_or_else(|| "null".into(), text),
+            )
+        }
+        "staged_launch" => {
+            let artifacts = artifacts_from(&root);
+            let items: Vec<_> = artifacts
+                .iter()
+                .enumerate()
+                .map(|(index, artifact)| {
+                    (
+                        artifact.clone(),
+                        artifact.id.clone(),
+                        &root["artifacts"][index]["files"],
+                    )
+                })
+                .collect();
+            run_staged(&items, |staged| {
+                let index = usize::try_from(root["launch"].as_i64().unwrap_or_default())?;
+                let launch = Homebrew {
+                    artifact: artifacts[index].clone(),
+                    entry_point: optional(&root, "entry").map(str::to_owned),
+                };
+                let relative = launch_ini::validate_staged_entry_point(staged, &launch)?;
+                let xbox = match optional(&root, "xbox") {
+                    Some(xbox) => xbox.to_owned(),
+                    None => paths::xbox_combine("Usb", &relative.split('/').collect::<Vec<_>>())?,
+                };
+                let bootstrap = usize::try_from(root["bootstrap"].as_i64().unwrap_or(-1))
+                    .ok()
+                    .map_or("none", |index| artifacts[index].id.as_str());
+                let configured =
+                    launch_ini::configure_staged_launch(staged, bootstrap, &launch, &xbox)?;
+                Ok(format!(
+                    "{relative}\n{xbox}\n{}",
+                    if configured { "configured" } else { "absent" }
+                ))
+            })
+        }
+        "peer_pressure" => {
+            let artifacts = artifacts_from(&root);
+            let installer = catalog::exploits()
+                .into_iter()
+                .find(|(exploit, _)| *exploit == Exploit::PeerPressure)
+                .map(|(_, artifact)| artifact);
+            match installer {
+                None => error("System.Collections.Generic.KeyNotFoundException"),
+                Some(installer) => {
+                    let mut items =
+                        vec![(installer.clone(), installer.id.clone(), &root["installer"])];
+                    items.extend(artifacts.iter().enumerate().map(|(index, artifact)| {
+                        (
+                            artifact.clone(),
+                            artifact.id.clone(),
+                            &root["artifacts"][index]["files"],
+                        )
+                    }));
+                    run_staged(&items, |staged| {
+                        let entries: Vec<Homebrew> = artifacts
+                            .iter()
+                            .enumerate()
+                            .map(|(index, artifact)| Homebrew {
+                                artifact: artifact.clone(),
+                                entry_point: root["entries"][index].as_str().map(str::to_owned),
+                            })
+                            .collect();
+                        let homebrew: Vec<Homebrew> = entries
+                            .iter()
+                            .enumerate()
+                            .filter(|(index, _)| {
+                                root["included"][*index].as_bool().unwrap_or_default()
+                            })
+                            .map(|(_, entry)| entry.clone())
+                            .collect();
+                        let launch = usize::try_from(root["launch"].as_i64().unwrap_or(-1))
+                            .ok()
+                            .and_then(|index| entries.get(index));
+                        let prepared = peer_pressure::prepare_artifacts(&homebrew, launch, staged)?;
+                        Ok(prepared
+                            .iter()
+                            .map(|(artifact, path)| {
+                                let folder = path
+                                    .file_name()
+                                    .map(|name| name.to_string_lossy().into_owned())
+                                    .unwrap_or_default();
+                                let operations: String = artifact
+                                    .operations
+                                    .iter()
+                                    .map(|operation| {
+                                        format!(
+                                            "\n  {}|{}|{}|{}|{}|{}",
+                                            match operation.kind {
+                                                OperationKind::CopyDirectory => 0,
+                                                OperationKind::CopyFile => 1,
+                                                OperationKind::WriteFile => 2,
+                                                OperationKind::RenameFile => 3,
+                                            },
+                                            operation.destination,
+                                            operation.source.as_deref().unwrap_or("-"),
+                                            hex::encode_upper(
+                                                operation.contents.as_deref().unwrap_or_default()
+                                            ),
+                                            operation.allowed_overwrite.join(","),
+                                            operation.optional_overwrite.join(",")
+                                        )
+                                    })
+                                    .collect();
+                                format!("{}@{folder}{operations}", artifact.id)
+                            })
+                            .collect::<Vec<_>>()
+                            .join("\n"))
+                    })
+                }
+            }
+        }
         "install" => {
             let listed: Vec<&Value> = root["artifacts"].as_array().into_iter().flatten().collect();
             let artifacts: Vec<Artifact> = listed
@@ -900,6 +1075,65 @@ fn run_install<'a>(
     run().unwrap_or_else(|_| error("System.IO.IOException"))
 }
 
+fn artifact_count(root: &Value) -> i64 {
+    root["artifacts"]
+        .as_array()
+        .map_or(0, |artifacts| artifacts.len() as i64)
+}
+fn valid_artifacts(root: &Value) -> bool {
+    root.get("artifacts")
+        .and_then(Value::as_array)
+        .is_some_and(|artifacts| artifacts.iter().all(valid_artifact))
+}
+fn artifacts_from(root: &Value) -> Vec<Artifact> {
+    root["artifacts"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .enumerate()
+        .map(|(index, artifact)| Artifact {
+            id: format!("a{index}"),
+            name: string(artifact, "name").to_owned(),
+            description: String::new(),
+            destination: String::new(),
+            source: None,
+            operations: operations(&artifact["operations"]),
+            priority: Priority::Homebrew,
+            local_archive: None,
+            layout: layout(&artifact["layout"]),
+        })
+        .collect()
+}
+
+/// Stages each item's files under staging/<folder>, runs the operation on the staged list and
+/// describes the staging tree afterwards; every failure is reported alike, as the app shows it.
+fn run_staged(
+    items: &[(Artifact, String, &Value)],
+    operation: impl FnOnce(&[(Artifact, std::path::PathBuf)]) -> anyhow::Result<String>,
+) -> String {
+    let run = || -> anyhow::Result<String> {
+        let work = tempfile::Builder::new().prefix("portoracle-").tempdir()?;
+        let staging_root = work.path().join("staging");
+        let mut staged = Vec::new();
+        for (artifact, folder, files) in items {
+            let staging = staging_root.join(folder);
+            std::fs::create_dir_all(&staging)?;
+            write_files(&staging, files, work.path())?;
+            staged.push((artifact.clone(), staging));
+        }
+        let Ok(result) = operation(&staged) else {
+            return Ok("error:operation".into());
+        };
+        let base = work.path().to_string_lossy().into_owned();
+        Ok(text(&format!(
+            "{}\n--\n{}",
+            result.replace(&base, "<work>"),
+            describe_tree(&staging_root)?
+        )))
+    };
+    run().unwrap_or_else(|_| error("System.IO.IOException"))
+}
+
 fn write_files(
     folder: &std::path::Path,
     list: &Value,
@@ -1041,6 +1275,7 @@ fn which_operation(root: &Value) -> String {
         let work = tempfile::Builder::new().prefix("portoracle-").tempdir()?;
         let base = work.path().to_string_lossy().into_owned();
         write_files(work.path(), &root["files"], work.path())?;
+        #[cfg(unix)]
         if let Some(modes) = root.get("modes").and_then(Value::as_object) {
             use std::os::unix::fs::PermissionsExt;
             for (path, mode) in modes {
