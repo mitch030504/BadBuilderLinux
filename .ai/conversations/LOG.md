@@ -28,3 +28,10 @@
 **Outcome:** Bumped to 2.5.0, added release notes, moved the changelog entry, documented the root-owned Linux install and sudoers rule, fixed three Windows-only test assumptions, and made the pinned-archive check retry on CDN timeouts. Merged to `main` and published `v2.5.0` at `5157d95`. Assets verified against `SHA256SUMS` and GitHub asset digests.
 **Files:** `BadBuilder/BadBuilder.csproj`, `.github/release-notes/v2.5.0.md`, `CHANGELOG.md`, `README.md`, `BadBuilder.Tests/`, `scripts/verify_xeunshackle_max_release.py`
 **Next:** Hardware validation on a disposable USB stick on Linux and Windows.
+
+---
+## 2026-12-07 00:34 CET — Claude Code (Opus 5.5) #rust #release
+**Task:** Sync the Rust port with C# v2.5.0 and release it as v3.0.0.
+**Outcome:** Ported v2.2.0 -> v2.5.0; 1851 adapter and 318 CLI cases recorded from v2.5.0 all match; release.yml publishes Rust; PR #8 open. Found and fixed the v2.5.0 lsblk MD_UUID bug.
+**Files:** `rust/`, `.github/workflows/release.yml`, `.github/release-notes/v3.0.0.md`, `README.md`, `CHANGELOG.md`, `BadBuilder/Verification/PortOracle.cs`, `BadBuilder/Services/Disks/LinuxDiskBackend.cs`
+**Next:** User runs the real-USB comparison, decides on re-attesting obligations, and approves the merge.

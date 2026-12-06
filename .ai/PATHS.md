@@ -1,6 +1,14 @@
 # Key Paths
 
-## Application Code
+## Rust App (published since v3.0.0)
+- `rust/app/` — the released binary: entry point, menus, install flow (`src/units/application.rs`), Windows manifest, static-CRT config
+- `rust/core/` — catalog, downloads, archives, install planning/copying, FAT32 formatter, launch.ini, Peer Pressure, cleanup store, disk inventory
+- `rust/platform/` — Linux sudo helper and backend (`src/linux.rs`), Windows backend (`src/windows.rs`)
+- `rust/portoracle-rs/` + `BadBuilder/Verification/PortOracle.cs` — verification adapter; `cases.jsonl` holds 1851 cases recorded from C# v2.5.0
+- `rust/app-cases/` — 318 recorded CLI cases (trycmd); `rust/verification/` — input generators and the verification boundary
+- `rust/MAP.md`, `rust/HANDOFF.md`, `rust/DECISIONS.md` (ADR-001..014), `rust/BENCHMARKS.md` — port state, decisions, speed
+
+## C# Reference Application Code
 - `BadBuilder/Application/` — menus, configuration flows, install orchestration (`InstallCoordinator`), cancellation gate, version display
 - `BadBuilder/Configuration/` — artifact catalog, builder configuration, source/operation/layout models
 - `BadBuilder/Services/` — downloads, archives, install planning, launch.ini, Peer Pressure extras, path/FAT helpers, pending cleanup store
@@ -40,11 +48,12 @@
 - `README.md` — user workflows, safety, build/test/release instructions
 - `CHANGELOG.md` — release history and validation notes
 - `SECURITY.md` — private vulnerability reporting and scope
-- `.github/release-notes/v2.5.0.md` — current published release notes
+- `.github/release-notes/v3.0.0.md` — release notes for the Rust release (PR #8)
+- `.github/release-notes/v2.5.0.md` — last C# release notes
 
 ### CI/CD and Verification
 - `.github/workflows/ci.yml` — restore, dependency audit, pinned archive check, build, tests, publish, smoke
-- `.github/workflows/release.yml` — release preparation, both-platform build, asset assembly, GitHub release
+- `.github/workflows/release.yml` — since v3.0.0 builds/tests/publishes the Rust app; triggered by `rust/app/Cargo.toml` on `main`
 - `.github/dependabot.yml` — weekly NuGet and Actions updates
 - `.github/CODEOWNERS` — owner review for workflows and source
 - `scripts/verify_xeunshackle_max_release.py` — XeUnshackle Max v1.0.0 SHA-256/ZIP layout check

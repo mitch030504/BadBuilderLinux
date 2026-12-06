@@ -1,8 +1,8 @@
 # Current Plan
 
 ## Active Work
-None. **BadBuilderLinux v2.5.0** was released on 2026-11-08 from `main` at
-`5157d95`; the working tree is clean and no feature branch is active.
+Release the Rust rewrite as **v3.0.0** (Claude Code, PR #8, branch `feature/rust-port`).
+The port matches C# v2.5.0 on 1851 recorded cases and 318 CLI cases; release.yml publishes Rust.
 
 ## Task Status
 | Task | Status | Agent | Date |
@@ -16,7 +16,11 @@ None. **BadBuilderLinux v2.5.0** was released on 2026-11-08 from `main` at
 | Phase 6 — FAT32/launch.ini/capacity correctness | done | OpenCode (DeepSeek V4.1 Flash) | 2026-11-08 |
 | Phase 7 — CI pinning, lock files, release guards | done | OpenCode (DeepSeek V4.1 Flash) | 2026-11-08 |
 | Phase 8 — README and CHANGELOG | done | OpenCode (DeepSeek V4.1 Flash) | 2026-11-08 |
-| Hardware validation on a disposable USB | pending | — | — |
+| Hardware validation on a disposable USB | pending (user runs the scratch device test) | — | — |
+| Port C# v2.2.0 -> v2.5.0 into Rust | done | Claude Code (Opus 5.5) | 2026-12-07 |
+| Switch releases to the Rust app, v3.0.0 (PR #8) | in review | Claude Code (Opus 5.5) | 2026-12-07 |
+| Renew obligation attestations | pending (user decision) | — | — |
+| Merge PR #8 (publishes v3.0.0) | pending (user decision) | — | — |
 | Merge `audit/full-sweep` and release v2.5.0 | done | OpenCode (DeepSeek V4.1 Flash) | 2026-11-08 |
 
 ## Blockers
