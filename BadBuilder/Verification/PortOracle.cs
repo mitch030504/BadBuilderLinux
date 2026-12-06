@@ -8,6 +8,7 @@ using System.Text.Json;
 using BadBuilder.Configuration;
 using BadBuilder.Services;
 using BadBuilder.Services.Disks;
+using BadBuilder.UI;
 using Spectre.Console;
 
 namespace BadBuilder.Verification;
@@ -602,11 +603,17 @@ public static class PortOracle
                     warning.BytesChanged ? "changed" : "same"));
                 return asked < answers.Length && answers[asked++];
             }
+            // Records each request for a local archive and offers none.
+            Dictionary<string, string> Prompt(IReadOnlyList<ArchivePathEntry> entries)
+            {
+                lines.AddRange(entries.Select(entry => "prompt|" + entry.ArtifactID));
+                return [];
+            }
             AnsiConsole.Console = AnsiConsole.Create(new AnsiConsoleSettings { Out = new AnsiConsoleOutput(TextWriter.Null) });
             DownloadResult result;
             try
             {
-                result = DownloadService.DownloadAsync(artifacts, downloads, CancellationToken.None, Approve).GetAwaiter().GetResult();
+                result = DownloadService.DownloadAsync(artifacts, downloads, CancellationToken.None, Approve, Prompt).GetAwaiter().GetResult();
             }
             catch (Exception)
             {
@@ -650,6 +657,9 @@ public static class PortOracle
             OptionalString(operation, "contents"),
             operation.TryGetProperty("allowed", out JsonElement allowed) && allowed.ValueKind == JsonValueKind.Array
                 ? [..allowed.EnumerateArray().Select(value => value.GetString()!)]
+                : null,
+            operation.TryGetProperty("optional", out JsonElement optional) && optional.ValueKind == JsonValueKind.Array
+                ? [..optional.EnumerateArray().Select(value => value.GetString()!)]
                 : null)),
     ];
 
@@ -676,7 +686,9 @@ public static class PortOracle
             StringField(operation, "dest", nullable: false) && StringField(operation, "source", nullable: true) &&
             StringField(operation, "contents", nullable: true) &&
             (!operation.TryGetProperty("allowed", out JsonElement allowed) || allowed.ValueKind == JsonValueKind.Null ||
-                StringArray(operation, "allowed")));
+                StringArray(operation, "allowed")) &&
+            (!operation.TryGetProperty("optional", out JsonElement optional) || optional.ValueKind == JsonValueKind.Null ||
+                StringArray(operation, "optional")));
 
     private static bool ValidArtifact(JsonElement artifact) =>
         artifact.ValueKind == JsonValueKind.Object && StringField(artifact, "name", nullable: false) &&

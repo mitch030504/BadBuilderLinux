@@ -16,10 +16,12 @@ pub enum Source {
         policy: ReleasePolicy,
         tag: Option<String>,
         sha256: Option<String>,
+        expected_size: Option<u64>,
     },
     Direct {
         url: String,
         sha256: Option<String>,
+        expected_size: Option<u64>,
     },
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -44,6 +46,9 @@ pub struct Operation {
     pub source: Option<String>,
     pub contents: Option<String>,
     pub allowed_overwrite: Vec<String>,
+    /// Paths this operation may overwrite when an earlier artifact produced them; unlike
+    /// `allowed_overwrite`, no overwrite is required.
+    pub optional_overwrite: Vec<String>,
 }
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Layout {
@@ -72,9 +77,18 @@ pub enum Exploit {
     ABadAvatar,
     ABadAvatar13Beta,
     BadUpdate,
+    PeerPressure,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Bootstrap {
     XeUnshackle,
+    XeUnshackleMax,
     FreeMyXe,
+}
+
+impl Bootstrap {
+    /// `BootstrapCapabilities.SupportsDefaultHomebrewLaunch`.
+    pub fn supports_default_homebrew_launch(self) -> bool {
+        matches!(self, Self::XeUnshackle | Self::XeUnshackleMax)
+    }
 }

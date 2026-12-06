@@ -433,6 +433,7 @@ fn add_homebrew(config: &mut Configuration) -> Result<()> {
             source: Some(".".into()),
             contents: None,
             allowed_overwrite: vec![],
+            optional_overwrite: vec![],
         }],
         priority: Priority::Homebrew,
         local_archive: Some(source),
@@ -535,6 +536,7 @@ fn install(config: &mut Configuration) -> Result<()> {
             source: None,
             contents: Some("USB Storage Device".into()),
             allowed_overwrite: vec![],
+            optional_overwrite: vec![],
         },
         Operation {
             kind: OperationKind::WriteFile,
@@ -546,6 +548,7 @@ fn install(config: &mut Configuration) -> Result<()> {
                 summary(config)
             )),
             allowed_overwrite: vec![],
+            optional_overwrite: vec![],
         },
     ];
     let plan = install::build_plan(&staged, &extra, selected.identity.size_bytes)?;

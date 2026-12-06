@@ -35,6 +35,10 @@ pub struct ArtifactReference {
     pub expected_sha256: Option<String>,
     pub source_description: String,
     pub content_length: Option<u64>,
+    /// The digest the source reports: transport integrity only, never trust.
+    pub transport_sha256: Option<String>,
+    /// The catalog's pinned size.
+    pub expected_size: Option<u64>,
 }
 #[derive(Debug, Clone, Deserialize)]
 pub struct Release {
@@ -186,8 +190,11 @@ pub fn select_asset<'a>(assets: &'a [Asset], pattern: &str, name: &str) -> Resul
         ),
     }
 }
-/// The reference's `HttpClient`: ten minutes for the headers (and here for each body read), and
-/// .NET's redirect handling: up to 50 redirects, never from HTTPS down to HTTP.
+/// Deadline of one metadata request or download, as the reference's linked cancellation source.
+pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(600);
+
+/// The reference's `HttpClient`: no client-wide timeout (each request carries its own deadline)
+/// and .NET's redirect handling: up to 50 redirects, never from HTTPS down to HTTP.
 pub fn http_client() -> Result<Client> {
     let redirects = reqwest::redirect::Policy::custom(|attempt| {
         let downgrade = attempt.previous().last().is_some_and(|previous| {
@@ -202,7 +209,7 @@ pub fn http_client() -> Result<Client> {
         }
     });
     Ok(Client::builder()
-        .timeout(Duration::from_secs(600))
+        .timeout(None)
         .user_agent("BadBuilder/2")
         .redirect(redirects)
         .build()?)
@@ -227,6 +234,7 @@ pub fn resolve_reference(client: &Client, artifact: &Artifact) -> Result<Artifac
             policy,
             tag,
             sha256,
+            expected_size,
         } => {
             let mut url = reqwest::Url::parse("https://api.github.com/")?;
             {
@@ -254,6 +262,7 @@ pub fn resolve_reference(client: &Client, artifact: &Artifact) -> Result<Artifac
                 .get(url)
                 .header("Accept", "application/vnd.github+json")
                 .header("X-GitHub-Api-Version", "2022-11-28")
+                .timeout(REQUEST_TIMEOUT)
                 .send()?;
             ensure!(
                 response.status().is_success(),
@@ -278,13 +287,20 @@ pub fn resolve_reference(client: &Client, artifact: &Artifact) -> Result<Artifac
                 version_tag: release.tag_name.clone(),
                 name: asset.name.clone(),
                 download_url: url.to_string(),
-                expected_sha256: validate_pinned_hash(sha256.as_deref(), &artifact.name)?
-                    .or_else(|| parse_digest(asset.digest.as_deref())),
+                // The API digest is transport integrity only: a compromised release would supply
+                // a matching digest, so only the catalog pin is trusted.
+                expected_sha256: validate_pinned_hash(sha256.as_deref(), &artifact.name)?,
                 source_description: format!("GitHub {owner}/{repo}"),
                 content_length: Some(asset.size),
+                transport_sha256: parse_digest(asset.digest.as_deref()),
+                expected_size: *expected_size,
             })
         }
-        Source::Direct { url, sha256 } => {
+        Source::Direct {
+            url,
+            sha256,
+            expected_size,
+        } => {
             let url = reqwest::Url::parse(url).with_context(|| {
                 format!(
                     "The direct source for {} must be an absolute HTTPS URL.",
@@ -309,6 +325,8 @@ pub fn resolve_reference(client: &Client, artifact: &Artifact) -> Result<Artifac
                 expected_sha256: validate_pinned_hash(sha256.as_deref(), &artifact.name)?,
                 source_description: url.origin().ascii_serialization(),
                 content_length: None,
+                transport_sha256: None,
+                expected_size: *expected_size,
             })
         }
     }
@@ -334,9 +352,49 @@ fn json_date_time(text: &str) -> Option<DateTime<Utc>> {
         .and_then(|date| date.and_hms_opt(0, 0, 0))
         .map(|time| time.and_utc())
 }
+/// Largest manifest the reference reads.
+const MAXIMUM_MANIFEST_BYTES: u64 = 64 * 1024;
+/// Free space kept beyond the download itself.
+const DOWNLOAD_SPACE_MARGIN_BYTES: u64 = 64 * 1024 * 1024;
+
+/// An unverified artifact the person declined: the reference's `OperationCanceledException`,
+/// which ends the run instead of offering a local archive.
+#[derive(Debug)]
+pub struct ApprovalDeclined(String);
+
+impl std::fmt::Display for ApprovalDeclined {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for ApprovalDeclined {}
+
+/// `IsRecoverableFailure`: everything but cancellation and a declined approval.
+fn recoverable(error: &anyhow::Error) -> bool {
+    !crate::runtime::is_cancelled() && error.downcast_ref::<ApprovalDeclined>().is_none()
+}
+
+/// `ResolveManifestArchivePath`: a relative path that stays inside the artifact folder and is not
+/// a link.
+fn resolve_manifest_archive_path(root: &Path, archive_path: &Path) -> Option<PathBuf> {
+    let text = archive_path.to_str()?;
+    let candidate = crate::paths::resolve_inside(root, text).ok()?;
+    if !crate::paths::is_within_root(root, &candidate, !cfg!(windows)).ok()? {
+        return None;
+    }
+    let link = fs::symlink_metadata(&candidate).is_ok_and(|m| m.file_type().is_symlink());
+    (!link).then_some(candidate)
+}
+
 /// The reference's `DownloadManifest` reading: a repeated property keeps its last value, and a
-/// missing `UpdatedAtUtc` is the default date. Only its validity matters here.
+/// missing `UpdatedAtUtc` is the default date. A manifest records a previous decision; links,
+/// oversized files, edited pins and archive paths outside the artifact folder are refused.
 fn read_manifest(path: &Path) -> Option<DownloadManifest> {
+    let info = fs::symlink_metadata(path).ok()?;
+    if !info.is_file() || info.len() > MAXIMUM_MANIFEST_BYTES {
+        return None;
+    }
     let mut value: serde_json::Value = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
     let fields = value.as_object_mut()?;
     match fields.get("UpdatedAtUtc") {
@@ -349,15 +407,26 @@ fn read_manifest(path: &Path) -> Option<DownloadManifest> {
         }
         Some(_) => return None,
     }
-    let manifest: DownloadManifest = serde_json::from_value(value).ok()?;
-    let archive_path = manifest.archive_path.to_string_lossy();
-    (!manifest.version_tag.trim().is_empty()
+    let mut manifest: DownloadManifest = serde_json::from_value(value).ok()?;
+    let archive_path = manifest.archive_path.to_string_lossy().into_owned();
+    let valid = !manifest.version_tag.trim().is_empty()
         && !manifest.asset_name.trim().is_empty()
         && !archive_path.trim().is_empty()
         && !archive_path.contains('\0')
         && sha256_valid(&manifest.approved_sha256)
-        && manifest.trusted_sha256.as_deref().is_none_or(sha256_valid))
-    .then_some(manifest)
+        && manifest.trusted_sha256.as_deref().is_none_or(sha256_valid)
+        // A pin must match the bytes; any divergence means the manifest was edited.
+        && manifest
+            .trusted_sha256
+            .as_deref()
+            .is_none_or(|trusted| trusted.eq_ignore_ascii_case(&manifest.approved_sha256))
+        && crate::paths::normalize_relative_path(&archive_path).is_ok();
+    if !valid {
+        return None;
+    }
+    let root = full_path(path.parent()?).ok()?;
+    manifest.archive_path = resolve_manifest_archive_path(&root, &manifest.archive_path)?;
+    Some(manifest)
 }
 pub fn get_cached_archive_path(
     artifact: &Artifact,
@@ -368,15 +437,10 @@ pub fn get_cached_archive_path(
     if !root.is_dir() {
         return Ok(None);
     }
-    if let Some(manifest) = read_manifest(&root.join("download-manifest.json")) {
-        let path = if manifest.archive_path.is_absolute() {
-            manifest.archive_path
-        } else {
-            root.join(manifest.archive_path)
-        };
-        if path.is_file() {
-            return Ok(Some(full_path(&path)?));
-        }
+    if let Some(manifest) = read_manifest(&root.join("download-manifest.json"))
+        && manifest.archive_path.is_file()
+    {
+        return Ok(Some(manifest.archive_path));
     }
     let candidates: Vec<_> = fs::read_dir(&root)?
         .collect::<std::io::Result<Vec<_>>>()?
@@ -408,20 +472,49 @@ pub fn download_to_partial(
     if partial.exists() {
         fs::remove_file(&partial)?;
     }
+    let deadline = std::time::Instant::now() + REQUEST_TIMEOUT;
+    let timed_out = || {
+        anyhow::anyhow!(
+            "The download of {} timed out after {:?}.",
+            reference.name,
+            REQUEST_TIMEOUT
+        )
+    };
     let result = (|| {
         check_cancelled()?;
-        let mut response = client.get(&reference.download_url).send()?;
+        let mut response = client
+            .get(&reference.download_url)
+            .timeout(REQUEST_TIMEOUT)
+            .send()?;
         // `EnsureSuccessStatusCode`: only 2xx; a redirect that was not followed fails too.
         ensure!(
             response.status().is_success(),
             "Response status code does not indicate success: {}.",
             response.status()
         );
-        let expected = response.content_length().or(reference.content_length);
+        let expected = response
+            .content_length()
+            .or(reference.content_length)
+            .or(reference.expected_size);
         ensure!(
             expected.is_none_or(|n| n <= MAXIMUM_DOWNLOAD_BYTES),
             "The archive exceeds the {MAXIMUM_DOWNLOAD_BYTES} byte download limit."
         );
+        let reserved = reference.expected_size.or(expected).unwrap_or(0);
+        if reserved > 0 {
+            let directory = full_path(target)?
+                .parent()
+                .context("The download target has no parent directory.")?
+                .to_path_buf();
+            let available = fs2::available_space(&directory)?;
+            if available < reserved.saturating_add(DOWNLOAD_SPACE_MARGIN_BYTES) {
+                return Err(std::io::Error::other(format!(
+                    "Not enough free space to download {}: {reserved} bytes are required and {available} are available.",
+                    reference.name
+                ))
+                .into());
+            }
+        }
         let mut output = OpenOptions::new()
             .create_new(true)
             .write(true)
@@ -431,6 +524,9 @@ pub fn download_to_partial(
         let mut buffer = [0u8; 81920];
         loop {
             check_cancelled()?;
+            if std::time::Instant::now() > deadline {
+                return Err(timed_out());
+            }
             let read = response.read(&mut buffer)?;
             if read == 0 {
                 break;
@@ -446,6 +542,13 @@ pub fn download_to_partial(
             hasher.update(&buffer[..read]);
         }
         output.sync_all()?;
+        if let Some(pinned) = reference.expected_size {
+            ensure!(
+                total == pinned,
+                "The download of {} has the wrong size: expected {pinned} bytes, received {total}.",
+                reference.name
+            );
+        }
         if let Some(length) = expected {
             ensure!(
                 total == length,
@@ -483,6 +586,11 @@ fn same_path(a: &Path, b: &Path) -> bool {
         a == b
     }
 }
+fn manifest_matches(manifest: &DownloadManifest, reference: &ArtifactReference) -> bool {
+    manifest.version_tag == reference.version_tag && manifest.asset_name == reference.name
+}
+/// `CreateExistingPlan`: trust comes only from the compiled catalog; a manifest is a record of a
+/// previous decision.
 fn existing_plan(
     artifact: &Artifact,
     path: PathBuf,
@@ -498,13 +606,13 @@ fn existing_plan(
     let expected = reference
         .as_ref()
         .and_then(|r| r.expected_sha256.as_deref())
-        .or_else(|| pinned(artifact.source.as_ref()))
-        .or_else(|| previous.as_ref().and_then(|m| m.trusted_sha256.as_deref()));
+        .or_else(|| pinned(artifact.source.as_ref()));
     ensure_hash_matches(&artifact.name, &actual, expected)?;
-    let approved = expected.is_none()
-        && previous.as_ref().is_some_and(|m| {
-            same_path(&m.archive_path, &path) && m.approved_sha256.eq_ignore_ascii_case(&actual)
-        });
+    let approved = previous.as_ref().is_some_and(|m| {
+        reference.as_ref().is_none_or(|r| manifest_matches(m, r))
+            && full_path(&m.archive_path).is_ok_and(|archive| same_path(&archive, &path))
+            && m.approved_sha256.eq_ignore_ascii_case(&actual)
+    });
     let action = if approved {
         Action::Reuse
     } else if expected.is_some() {
@@ -525,6 +633,43 @@ fn existing_plan(
         changed,
     })
 }
+/// `ImportLocalArchiveAsync`: a person's archive is checked against the pin and copied into the
+/// artifact folder, so the manifest keeps a confined relative path.
+fn import_local_archive(
+    artifact: &Artifact,
+    local: &Path,
+    artifact_root: &Path,
+) -> Result<PathBuf> {
+    let name = local
+        .file_name()
+        .filter(|name| !name.to_string_lossy().trim().is_empty())
+        .with_context(|| format!("The local archive for {} has no file name.", artifact.name))?;
+    let hash = compute_sha256(local)?;
+    ensure_hash_matches(&artifact.name, &hash, pinned(artifact.source.as_ref()))?;
+    let target = artifact_root.join(name);
+    if target.is_file() && compute_sha256(&target)?.eq_ignore_ascii_case(&hash) {
+        return Ok(target);
+    }
+    let mut temporary = target.as_os_str().to_os_string();
+    temporary.push(format!(".{}.import", uuid::Uuid::new_v4().simple()));
+    let temporary = PathBuf::from(temporary);
+    let result = (|| -> Result<()> {
+        let mut input = fs::File::open(local)?;
+        let mut output = OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(&temporary)?;
+        std::io::copy(&mut input, &mut output)?;
+        output.sync_all()?;
+        fs::rename(&temporary, &target)?;
+        Ok(())
+    })();
+    if temporary.exists() {
+        let _ = fs::remove_file(&temporary);
+    }
+    result?;
+    Ok(target)
+}
 fn create_plan(
     artifact: &Artifact,
     root: &Path,
@@ -536,9 +681,11 @@ fn create_plan(
     let manifest_path = artifact_root.join("download-manifest.json");
     let previous = read_manifest(&manifest_path);
     if let Some(path) = local {
+        ensure!(path.is_file(), "Staged file not found: {}", path.display());
+        let imported = import_local_archive(artifact, &path, &artifact_root)?;
         return existing_plan(
             artifact,
-            path,
+            imported,
             manifest_path,
             reference,
             previous,
@@ -582,9 +729,9 @@ fn create_plan(
         {
             action = Action::Verify;
         } else if reference.expected_sha256.is_none()
-            && previous.as_ref().is_some_and(|m| {
-                m.version_tag == reference.version_tag && m.asset_name == reference.name
-            })
+            && previous
+                .as_ref()
+                .is_some_and(|m| manifest_matches(m, &reference))
         {
             action = if previous
                 .as_ref()
@@ -641,11 +788,27 @@ fn approve_plan(
                 .as_ref()
                 .is_some_and(|m| !m.approved_sha256.eq_ignore_ascii_case(hash)),
     };
-    ensure!(
-        approve(&warning)?,
-        "Approval was declined for unverified artifact {}.",
-        plan.artifact.name
-    );
+    if !approve(&warning)? {
+        return Err(anyhow::Error::new(ApprovalDeclined(format!(
+            "Approval was declined for unverified artifact {}.",
+            plan.artifact.name
+        ))));
+    }
+    Ok(())
+}
+/// `EnsureTransportIntegrity`: the bytes must match the digest the source reported.
+fn ensure_transport_integrity(plan: &Plan, hash: &str) -> Result<()> {
+    if let Some(transport) = plan
+        .reference
+        .as_ref()
+        .and_then(|r| r.transport_sha256.as_deref())
+    {
+        ensure!(
+            transport.eq_ignore_ascii_case(hash),
+            "The bytes received for {} do not match the digest reported by the source. The transfer is corrupt.",
+            plan.artifact.name
+        );
+    }
     Ok(())
 }
 fn execute_plan(
@@ -669,6 +832,7 @@ fn execute_plan(
                 &hash,
                 reference.expected_sha256.as_deref(),
             )?;
+            ensure_transport_integrity(plan, &hash)?;
             if reference.expected_sha256.is_none() {
                 approve_plan(plan, &hash, approve)?;
             }
@@ -685,30 +849,21 @@ fn execute_plan(
             .reference
             .as_ref()
             .and_then(|r| r.expected_sha256.as_deref())
-            .or_else(|| pinned(plan.artifact.source.as_ref()))
-            .or_else(|| {
-                plan.previous
-                    .as_ref()
-                    .and_then(|m| m.trusted_sha256.as_deref())
-            });
+            .or_else(|| pinned(plan.artifact.source.as_ref()));
         ensure_hash_matches(&plan.artifact.name, &hash, expected)?;
         if expected.is_none() {
             approve_plan(plan, &hash, approve)?;
         }
         hash
     };
-    let trusted = if let Some(reference) = &plan.reference {
-        reference
-            .expected_sha256
-            .as_deref()
-            .or_else(|| pinned(plan.artifact.source.as_ref()))
-    } else {
-        pinned(plan.artifact.source.as_ref()).or_else(|| {
-            plan.previous
-                .as_ref()
-                .and_then(|m| m.trusted_sha256.as_deref())
-        })
-    };
+    let folder = plan
+        .manifest_path
+        .parent()
+        .context("The download manifest has no parent directory.")?;
+    let archive_path = full_path(&plan.target)?;
+    let archive_path = archive_path
+        .strip_prefix(full_path(folder)?)
+        .map_or_else(|_| archive_path.clone(), Path::to_path_buf);
     let manifest = DownloadManifest {
         version_tag: plan
             .reference
@@ -724,21 +879,37 @@ fn execute_plan(
             },
             |r| r.name.clone(),
         ),
-        archive_path: std::path::absolute(&plan.target)?,
-        trusted_sha256: trusted.map(str::to_owned),
+        archive_path,
+        trusted_sha256: pinned(plan.artifact.source.as_ref()).map(str::to_owned),
         approved_sha256: hash,
         updated_at_utc: Utc::now(),
     };
-    let mut temporary = tempfile::NamedTempFile::new_in(
-        plan.manifest_path
-            .parent()
-            .context("Manifest has no parent.")?,
-    )?;
+    let mut temporary = tempfile::NamedTempFile::new_in(folder)?;
     serde_json::to_writer_pretty(temporary.as_file_mut(), &manifest)?;
     temporary.as_file_mut().sync_all()?;
     temporary.persist(&plan.manifest_path)?;
     Ok(())
 }
+/// `EnsurePrivateCacheDirectory`: a manifest records a previous approval, which only means
+/// something when no other user can write the folder holding it.
+fn ensure_private_cache(download_root: &Path) -> Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::metadata(download_root)?.permissions().mode();
+        if mode & 0o022 != 0 {
+            return Err(std::io::Error::other(format!(
+                "The download cache {} is writable by other users. Choose a private cache directory before continuing.",
+                download_root.display()
+            ))
+            .into());
+        }
+    }
+    let _ = download_root;
+    Ok(())
+}
+/// The download stage. `local` asks the person for an archive of an artifact (an error means none
+/// was given); `approve` confirms bytes with no trusted checksum.
 pub fn download(
     artifacts: &[Artifact],
     download_root: &Path,
@@ -746,6 +917,7 @@ pub fn download(
     approve: &mut dyn FnMut(&UntrustedArtifact) -> Result<bool>,
 ) -> Result<DownloadResult> {
     fs::create_dir_all(download_root)?;
+    ensure_private_cache(download_root)?;
     crate::runtime::info("Resolving artifact releases.");
     let client = http_client()?;
     let mut resolved = Vec::new();
@@ -768,6 +940,15 @@ pub fn download(
         };
         resolved.push((artifact, reference, error));
     }
+    // Artifacts the person was already asked about are not asked about again.
+    let mut prompted = std::collections::HashSet::new();
+    let mut ask =
+        |artifact: &Artifact, message: &str, prompted: &mut std::collections::HashSet<String>| {
+            if !prompted.insert(artifact.id.to_ascii_lowercase()) {
+                return None;
+            }
+            local(artifact, message).ok()
+        };
     let mut plans = Vec::new();
     for (artifact, reference, error) in resolved {
         let mut override_path = artifact.local_archive.clone();
@@ -775,28 +956,52 @@ pub fn download(
             && reference.is_none()
             && get_cached_archive_path(artifact, download_root)?.is_none()
         {
-            override_path = Some(local(
-                artifact,
-                error
-                    .as_deref()
-                    .unwrap_or("No remote source is configured."),
-            )?);
+            let message = error
+                .as_deref()
+                .unwrap_or("No remote source is configured.");
+            override_path = ask(artifact, message, &mut prompted);
         }
-        plans.push(create_plan(
-            artifact,
-            download_root,
-            reference,
-            override_path,
-        )?);
+        let had_override = override_path.is_some();
+        match create_plan(artifact, download_root, reference.clone(), override_path) {
+            Ok(plan) => plans.push(plan),
+            Err(failure) if recoverable(&failure) && !had_override => {
+                crate::runtime::warn(&format!(
+                    "{} could not be prepared from the configured sources: {failure}",
+                    artifact.name
+                ));
+                let Some(path) = ask(artifact, &failure.to_string(), &mut prompted) else {
+                    return Err(failure);
+                };
+                plans.push(create_plan(artifact, download_root, reference, Some(path))?);
+            }
+            Err(failure) => return Err(failure),
+        }
     }
     let mut count = 0;
-    for plan in &plans {
+    for plan in plans.iter_mut() {
         check_cancelled()?;
-        if plan.action == Action::Download {
+        let counted = plan.action == Action::Download;
+        if counted {
             count += 1;
             crate::runtime::info(&format!("Downloading {}.", plan.artifact.name));
         }
-        execute_plan(&client, plan, approve)?;
+        if let Err(failure) = execute_plan(&client, plan, approve) {
+            if !recoverable(&failure) || plan.artifact.local_archive.is_some() {
+                return Err(failure);
+            }
+            crate::runtime::warn(&format!("{} failed: {failure}", plan.artifact.name));
+            let artifact = plan.artifact.clone();
+            let Some(path) = ask(&artifact, &failure.to_string(), &mut prompted) else {
+                return Err(failure);
+            };
+            let fallback =
+                create_plan(&artifact, download_root, plan.reference.clone(), Some(path))?;
+            if counted {
+                count -= 1;
+            }
+            *plan = fallback;
+            execute_plan(&client, plan, approve)?;
+        }
     }
     Ok(DownloadResult {
         downloaded_count: count,
@@ -923,6 +1128,8 @@ mod tests {
                 expected_sha256: None,
                 source_description: "test".into(),
                 content_length: None,
+                transport_sha256: None,
+                expected_size: None,
             };
             let result = download_to_partial(&http_client()?, &r, &target);
             task.join().unwrap();

@@ -9,7 +9,34 @@ enum Encoding {
     Latin1,
 }
 
+/// The text could not be decoded (`DecoderFallbackException` in the reference).
+#[derive(Debug)]
+pub struct DecodeError(String);
+
+impl std::fmt::Display for DecodeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for DecodeError {}
+
+/// `ValidateDefaultPath`: the launch path must be safe to write into an INI value.
+fn validate_default_path(path: &str) -> Result<()> {
+    if path.chars().all(char::is_whitespace)
+        || path
+            .chars()
+            .any(|character| character < '\u{20}' || matches!(character, '"' | ';' | '#' | '='))
+    {
+        bail!(
+            "The launch path contains characters that cannot be written safely to launch.ini: {path}"
+        );
+    }
+    Ok(())
+}
+
 pub fn update_default(path: &Path, default_xbox_path: &str) -> Result<bool> {
+    validate_default_path(default_xbox_path)?;
     if !path.is_file() {
         return Ok(false);
     }
@@ -88,7 +115,9 @@ fn split_lines(text: &str) -> Vec<String> {
 }
 
 pub fn update_bytes(original: &[u8], default_xbox_path: &str) -> Result<Vec<u8>> {
-    let (text, encoding, preamble) = decode(original)?;
+    validate_default_path(default_xbox_path)?;
+    let (text, encoding, preamble) =
+        decode(original).map_err(|error| anyhow::Error::new(DecodeError(format!("{error:#}"))))?;
     let line_ending = match text.find(['\r', '\n']) {
         Some(index) if text[index..].starts_with("\r\n") => "\r\n",
         Some(index) if text.as_bytes()[index] == b'\r' => "\r",
@@ -97,9 +126,15 @@ pub fn update_bytes(original: &[u8], default_xbox_path: &str) -> Result<Vec<u8>>
     };
     let final_newline = text.ends_with(['\r', '\n']);
     let mut lines = split_lines(&text);
-    let paths_start = lines
-        .iter()
-        .position(|line| line.trim().eq_ignore_ascii_case("[Paths]"));
+    let mut paths_start = None;
+    for (index, line) in lines.iter().enumerate() {
+        if line.trim().eq_ignore_ascii_case("[Paths]") {
+            if paths_start.is_some() {
+                bail!("launch.ini contains more than one [Paths] section.");
+            }
+            paths_start = Some(index);
+        }
+    }
     if let Some(start) = paths_start {
         let end = (start + 1..lines.len())
             .find(|&index| {
@@ -107,15 +142,22 @@ pub fn update_bytes(original: &[u8], default_xbox_path: &str) -> Result<Vec<u8>>
                 candidate.starts_with('[') && candidate.ends_with(']') && candidate.len() >= 2
             })
             .unwrap_or(lines.len());
-        let default = (start + 1..end).find(|&index| {
-            let trimmed = lines[index].trim_start();
+        let mut default = None;
+        for (index, line) in lines.iter().enumerate().take(end).skip(start + 1) {
+            let trimmed = line.trim_start();
             if trimmed.starts_with([';', '#']) {
-                return false;
+                continue;
             }
-            trimmed
+            if trimmed
                 .split_once('=')
                 .is_some_and(|(key, _)| key.trim().eq_ignore_ascii_case("Default"))
-        });
+            {
+                if default.is_some() {
+                    bail!("launch.ini contains more than one Default entry in [Paths].");
+                }
+                default = Some(index);
+            }
+        }
         if let Some(index) = default {
             let indentation = &lines[index][..lines[index].len() - lines[index].trim_start().len()];
             lines[index] = format!("{indentation}Default = {default_xbox_path}");
@@ -151,9 +193,12 @@ pub fn update_bytes(original: &[u8], default_xbox_path: &str) -> Result<Vec<u8>>
 mod tests {
     use super::*;
     #[test]
-    fn preserves_comments_sections_indentation_and_first_active_default() -> Result<()> {
-        let input = b"[Paths]\r\n; Default = ignored\r\n  Default = old\r\nDefault = later\r\n[Plugins]\r\nplugin1 = a.xex\r\n";
-        assert_eq!(update_bytes(input, "Usb:\\Apps\\Aurora\\Aurora.xex")?, b"[Paths]\r\n; Default = ignored\r\n  Default = Usb:\\Apps\\Aurora\\Aurora.xex\r\nDefault = later\r\n[Plugins]\r\nplugin1 = a.xex\r\n");
+    fn preserves_comments_sections_and_indentation_and_rejects_ambiguity() -> Result<()> {
+        let input = b"[Paths]\r\n; Default = ignored\r\n  Default = old\r\n[Plugins]\r\nplugin1 = a.xex\r\n";
+        assert_eq!(update_bytes(input, "Usb:\\Apps\\Aurora\\Aurora.xex")?, b"[Paths]\r\n; Default = ignored\r\n  Default = Usb:\\Apps\\Aurora\\Aurora.xex\r\n[Plugins]\r\nplugin1 = a.xex\r\n");
+        assert!(update_bytes(b"[Paths]\nDefault = a\nDefault = b\n", "x").is_err());
+        assert!(update_bytes(b"[Paths]\n[paths]\n", "x").is_err());
+        assert!(update_bytes(b"", "Usb:\\a;b.xex").is_err());
         Ok(())
     }
     #[test]

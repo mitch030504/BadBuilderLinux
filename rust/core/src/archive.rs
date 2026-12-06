@@ -861,14 +861,19 @@ pub fn validate_layout(artifact: &Artifact, staging: &Path) -> Result<()> {
             );
         }
         if layout.single_top_level {
-            let count = fs::read_dir(staging)?
-                .collect::<std::io::Result<Vec<_>>>()?
-                .into_iter()
-                .filter(|e| e.path().is_dir())
-                .count();
+            let mut directories = 0;
+            let mut files = 0;
+            for entry in fs::read_dir(staging)? {
+                let path = entry?.path();
+                if path.is_dir() {
+                    directories += 1;
+                } else if path.is_file() {
+                    files += 1;
+                }
+            }
             ensure!(
-                count == 1,
-                "{} must contain exactly one top-level directory.",
+                directories == 1 && files == 0,
+                "{} must contain exactly one top-level directory and no top-level files.",
                 artifact.name
             );
         }
@@ -878,7 +883,7 @@ pub fn validate_layout(artifact: &Artifact, staging: &Path) -> Result<()> {
 pub fn find_entry_points(path: &Path, root_only: bool) -> Result<Vec<String>> {
     let limits = ExtractionLimits {
         max_entries: 100_000,
-        max_expanded_bytes: u64::MAX,
+        max_expanded_bytes: 16 * 1024 * 1024 * 1024,
         target_capacity_bytes: u64::MAX,
         staging_available_bytes: u64::MAX,
     };

@@ -44,7 +44,11 @@ impl LeaseRecord {
     }
 }
 fn executable(name: &str) -> Result<PathBuf> {
-    badbuilder_core::paths::find_executable(name, std::env::var_os("PATH").as_deref())
+    badbuilder_core::paths::find_executable(
+        name,
+        std::env::var_os("PATH").as_deref(),
+        crate::effective_uid() == 0,
+    )
 }
 /// A literal program for every command the original starts, so this module cannot start any
 /// other program (and never the app itself, except through `sudo`).

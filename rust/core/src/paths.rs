@@ -145,9 +145,10 @@ pub fn validate_identifier(value: &str) -> Result<String> {
 }
 
 fn reserved_fat_name(name: &str) -> bool {
-    let stem = name.rsplit_once('.').map_or(name, |(stem, _)| stem);
+    // Windows treats CON.tar.gz as the CON device: the stem is everything before the first dot.
+    let stem = name.split_once('.').map_or(name, |(stem, _)| stem);
     let upper = stem.to_ascii_uppercase();
-    matches!(upper.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+    matches!(upper.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CLOCK$")
         || (upper.len() == 4
             && (upper.starts_with("COM") || upper.starts_with("LPT"))
             && matches!(upper.as_bytes()[3], b'1'..=b'9'))
@@ -163,7 +164,7 @@ pub fn sanitize_fat_name_utf16(value: &str) -> Result<Vec<u16>> {
         .trim()
         .chars()
         .map(|character| {
-            if invalid_fat_character(character) || matches!(character, '/' | '\\') {
+            if invalid_fat_character(character) || matches!(character, '/' | '\\' | ';' | '#') {
                 '_'
             } else {
                 character
@@ -184,6 +185,11 @@ pub fn sanitize_fat_name_utf16(value: &str) -> Result<Vec<u16>> {
             units.pop();
         }
     }
+    // Truncation can turn a longer name into a reserved one.
+    if reserved_fat_name(&String::from_utf16_lossy(&units)) {
+        units.truncate(119);
+        units.insert(0, u16::from(b'_'));
+    }
     Ok(units)
 }
 
@@ -192,7 +198,11 @@ pub fn sanitize_fat_name(value: &str) -> Result<String> {
 }
 
 pub fn validate_fat_relative_path(relative_path: &str) -> Result<()> {
-    for component in normalize_relative_path(relative_path)?.split('/') {
+    let normalized = normalize_relative_path(relative_path)?;
+    if normalized.encode_utf16().count() > 255 {
+        bail!("Path is too long for FAT32: {relative_path}");
+    }
+    for component in normalized.split('/') {
         if component == "." {
             continue;
         }
@@ -259,24 +269,96 @@ pub fn cache_root_with(
     full_path(&home.join(".cache").join("badbuilder"))
 }
 
-/// `ProcessRunner.RequireExecutable`: the first `PATH` entry holding the command; empty entries
-/// are skipped, so the current folder is never searched by accident.
-pub fn find_executable(command: &str, path: Option<&std::ffi::OsStr>) -> Result<PathBuf> {
-    let direct = Path::new(command);
-    if direct.is_absolute() && direct.is_file() {
-        return Ok(direct.to_path_buf());
-    }
-    let separator = if cfg!(windows) { ';' } else { ':' };
-    let path = path
-        .map(|path| path.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    for directory in path.split(separator).filter(|entry| !entry.is_empty()) {
-        let candidate = Path::new(directory).join(command);
-        if candidate.is_file() {
-            return Ok(candidate);
+/// Directories searched for commands when running as root, ignoring the caller's `PATH`.
+pub const SYSTEM_SEARCH_PATH: [&str; 6] = [
+    "/usr/sbin",
+    "/usr/bin",
+    "/sbin",
+    "/bin",
+    "/usr/local/sbin",
+    "/usr/local/bin",
+];
+
+/// `ProcessRunner.ValidateExecutable`: an existing file with an execute bit that only its owner
+/// can modify.
+fn validate_executable(path: &Path) -> Result<PathBuf> {
+    let Some(metadata) = fs::metadata(path).ok().filter(|m| m.is_file()) else {
+        return Err(std::io::Error::other(format!(
+            "Required command '{}' does not exist.",
+            path.display()
+        ))
+        .into());
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = metadata.permissions().mode();
+        if mode & 0o022 != 0 {
+            return Err(std::io::Error::other(format!(
+                "Required command '{}' is writable by other users and will not be executed.",
+                path.display()
+            ))
+            .into());
+        }
+        if mode & 0o111 == 0 {
+            return Err(std::io::Error::other(format!(
+                "Required command '{}' is not executable.",
+                path.display()
+            ))
+            .into());
         }
     }
-    bail!("Required command '{command}' is not installed or is not on PATH.")
+    let _ = metadata;
+    Ok(path.to_path_buf())
+}
+
+/// `ProcessRunner.RequireExecutable`: as root only the system directories; otherwise the absolute
+/// `PATH` entries (a relative entry, `.` or an empty one, would let the working folder shadow a
+/// system binary). The first file found must pass `validate_executable`.
+pub fn find_executable(
+    command: &str,
+    path: Option<&std::ffi::OsStr>,
+    system_only: bool,
+) -> Result<PathBuf> {
+    if Path::new(command).is_absolute() {
+        return validate_executable(Path::new(command));
+    }
+    let directories: Vec<PathBuf> = if system_only {
+        SYSTEM_SEARCH_PATH.iter().map(PathBuf::from).collect()
+    } else {
+        let separator = if cfg!(windows) { ';' } else { ':' };
+        path.map(|path| path.to_string_lossy().into_owned())
+            .unwrap_or_default()
+            .split(separator)
+            .filter(|entry| !entry.is_empty())
+            .map(PathBuf::from)
+            .filter(|entry| entry.is_absolute())
+            .collect()
+    };
+    for directory in directories {
+        let candidate = directory.join(command);
+        if candidate.is_file() {
+            return validate_executable(&candidate);
+        }
+    }
+    Err(std::io::Error::other(format!(
+        "Required command '{command}' is not installed or is not on a trusted PATH."
+    ))
+    .into())
+}
+
+/// `ProcessRunner.RequireSystemExecutable`: only the system directories.
+pub fn find_system_executable(command: &str) -> Result<PathBuf> {
+    for directory in SYSTEM_SEARCH_PATH {
+        let candidate = Path::new(directory).join(command);
+        if candidate.is_file() {
+            return validate_executable(&candidate);
+        }
+    }
+    Err(std::io::Error::other(format!(
+        "Required command '{command}' is not installed in a system directory."
+    ))
+    .into())
 }
 
 pub fn create_run_root() -> Result<tempfile::TempDir> {
@@ -317,7 +399,7 @@ pub fn delete_run_root(run_root: &Path) -> Result<()> {
     Ok(())
 }
 
-pub fn xbox_combine(device: &str, relative_parts: &[&str]) -> Result<String> {
+fn validate_xbox_device(device: &str) -> Result<()> {
     if device.is_empty()
         || !device
             .bytes()
@@ -325,6 +407,38 @@ pub fn xbox_combine(device: &str, relative_parts: &[&str]) -> Result<String> {
     {
         bail!("The Xbox device name is invalid. (Parameter 'device')");
     }
+    Ok(())
+}
+
+fn xbox_complete_path(device: &str, normalized: &str) -> String {
+    if normalized == "." {
+        format!("{device}:\\")
+    } else {
+        format!("{device}:\\{}", normalized.replace('/', "\\"))
+    }
+}
+
+/// `XboxPath.ValidateFatxPath`: a FAT path that also fits FATX (42-character components, 240
+/// characters in all).
+pub fn validate_fatx_path(device: &str, relative_path: &str) -> Result<String> {
+    validate_xbox_device(device)?;
+    let normalized = normalize_relative_path(relative_path)?;
+    validate_fat_relative_path(&normalized)?;
+    if normalized
+        .split('/')
+        .any(|component| component != "." && component.encode_utf16().count() > 42)
+    {
+        bail!("A FATX path component cannot be longer than 42 characters: {relative_path}");
+    }
+    let complete = xbox_complete_path(device, &normalized);
+    if complete.encode_utf16().count() > 240 {
+        bail!("A FATX path cannot be longer than 240 characters: {complete}");
+    }
+    Ok(complete)
+}
+
+pub fn xbox_combine(device: &str, relative_parts: &[&str]) -> Result<String> {
+    validate_xbox_device(device)?;
     let combined = relative_parts
         .iter()
         .filter(|part| !part.chars().all(char::is_whitespace))
@@ -333,11 +447,7 @@ pub fn xbox_combine(device: &str, relative_parts: &[&str]) -> Result<String> {
         .join("/");
     let normalized = normalize_relative_path(&combined)?;
     validate_fat_relative_path(&normalized)?;
-    Ok(if normalized == "." {
-        format!("{device}:\\")
-    } else {
-        format!("{device}:\\{}", normalized.replace('/', "\\"))
-    })
+    Ok(xbox_complete_path(device, &normalized))
 }
 
 #[cfg(test)]
@@ -427,8 +537,9 @@ mod tests {
     #[test]
     fn empty_path_entries_never_search_the_current_folder() {
         // cargo runs tests in the crate folder, where Cargo.toml exists.
-        assert!(find_executable("Cargo.toml", Some(std::ffi::OsStr::new("::"))).is_err());
-        assert!(find_executable("Cargo.toml", None).is_err());
+        assert!(find_executable("Cargo.toml", Some(std::ffi::OsStr::new("::")), false).is_err());
+        assert!(find_executable("Cargo.toml", Some(std::ffi::OsStr::new(".:src")), false).is_err());
+        assert!(find_executable("Cargo.toml", None, false).is_err());
     }
     #[test]
     #[cfg(unix)]

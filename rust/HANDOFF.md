@@ -3,6 +3,16 @@
 Updated 2026-12-06 by Claude Code (Opus 5.5). Load the `rust-anything` skill and its whole-app.md.
 Under aisw the skill lives in ~/.claude/skills/rust-anything, not in the profile dir.
 
+## In progress (2026-12-06): sync with C# v2.5.0, then release Rust as v3.0.0
+
+User decisions: port the 53 commits on main (v2.2.0 -> v2.5.0) into Rust, re-verify against the
+2.5.0 C# (adapter, CLI cases, real USB), then release the Rust binaries as v3.0.0 (release.yml switched
+to Rust). Branch feature/rust-port (pushed), main merged in at 92a667b. Baseline gap: 111 of 1183
+adapter inputs differ (fat_path, sanitize, catalog, launch, helper, install, catalog_install, cached,
+download, which). Order: FileServices/XboxPath -> LaunchIni -> catalog/PeerPressure -> downloads ->
+install/coordinator -> ProcessRunner -> formatter/exclusive handle -> Linux disks/helper/protected
+paths/cleanup store -> Windows backend -> BuilderApp/UI.
+
 ## Where it stands
 
 - Lifted: `rust/app` is a pure Rust binary (`cargo build --release` in rust/app). No fallback.

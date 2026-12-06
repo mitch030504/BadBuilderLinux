@@ -425,6 +425,7 @@ mod tests {
             source: Some(".".into()),
             contents: None,
             allowed_overwrite: vec![],
+            optional_overwrite: vec![],
         }
     }
     fn artifact(id: &str, operation: Operation) -> Artifact {

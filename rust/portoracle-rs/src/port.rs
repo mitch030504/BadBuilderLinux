@@ -83,9 +83,11 @@ fn valid_operations(operations: &Value) -> bool {
                 && string_field(operation, "dest", false)
                 && string_field(operation, "source", true)
                 && string_field(operation, "contents", true)
-                && operation
-                    .get("allowed")
-                    .is_none_or(|allowed| allowed.is_null() || array_field(operation, "allowed"))
+                && ["allowed", "optional"].iter().all(|name| {
+                    operation
+                        .get(name)
+                        .is_none_or(|list| list.is_null() || array_field(operation, name))
+                })
         })
     })
 }
@@ -477,7 +479,13 @@ pub fn execute(input: Option<String>) -> Result<String, String> {
                 .filter_map(|value| u8::try_from(value).ok())
                 .collect();
             launch_ini::update_bytes(&bytes, string(&root, "default")).map_or_else(
-                |_| error("System.Text.DecoderFallbackException"),
+                |failure| {
+                    if failure.downcast_ref::<launch_ini::DecodeError>().is_some() {
+                        error("System.Text.DecoderFallbackException")
+                    } else {
+                        error("System.IO.InvalidDataException")
+                    }
+                },
                 |bytes| format!("bytes:{}", hex::encode_upper(bytes)),
             )
         }
@@ -486,15 +494,19 @@ pub fn execute(input: Option<String>) -> Result<String, String> {
                 Some(0) => Some(Exploit::ABadAvatar),
                 Some(1) => Some(Exploit::ABadAvatar13Beta),
                 Some(2) => Some(Exploit::BadUpdate),
+                Some(3) => Some(Exploit::PeerPressure),
                 _ => None,
             };
             let bootstrap = match root["bootstrap"].as_i64() {
                 Some(0) => Some(Bootstrap::XeUnshackle),
-                Some(1) => Some(Bootstrap::FreeMyXe),
+                Some(1) => Some(Bootstrap::XeUnshackleMax),
+                Some(2) => Some(Bootstrap::FreeMyXe),
                 _ => None,
             };
             let firmware = root["firmware"].as_bool().unwrap_or_default();
-            if !firmware && (exploit.is_none() || bootstrap.is_none()) {
+            // Peer Pressure needs no bootstrap, so the reference never looks one up.
+            let peer_pressure = exploit == Some(Exploit::PeerPressure);
+            if !firmware && (exploit.is_none() || (bootstrap.is_none() && !peer_pressure)) {
                 error("System.Collections.Generic.KeyNotFoundException")
             } else {
                 let homebrew = if root["homebrew"].as_bool().unwrap_or_default() {
@@ -549,7 +561,8 @@ pub fn execute(input: Option<String>) -> Result<String, String> {
         "catalog_install" => match (selected_exploit(&root), selected_bootstrap(&root)) {
             (exploit, bootstrap)
                 if root["firmware"].as_bool().unwrap_or_default()
-                    || exploit.is_some() && bootstrap.is_some() =>
+                    || exploit.is_some()
+                        && (bootstrap.is_some() || exploit == Some(Exploit::PeerPressure)) =>
             {
                 let homebrew = if root["homebrew"].as_bool().unwrap_or_default() {
                     catalog::homebrew()
@@ -696,13 +709,15 @@ fn selected_exploit(root: &Value) -> Option<Exploit> {
         Some(0) => Some(Exploit::ABadAvatar),
         Some(1) => Some(Exploit::ABadAvatar13Beta),
         Some(2) => Some(Exploit::BadUpdate),
+        Some(3) => Some(Exploit::PeerPressure),
         _ => None,
     }
 }
 fn selected_bootstrap(root: &Value) -> Option<Bootstrap> {
     match root["bootstrap"].as_i64() {
         Some(0) => Some(Bootstrap::XeUnshackle),
-        Some(1) => Some(Bootstrap::FreeMyXe),
+        Some(1) => Some(Bootstrap::XeUnshackleMax),
+        Some(2) => Some(Bootstrap::FreeMyXe),
         _ => None,
     }
 }
@@ -722,6 +737,7 @@ fn operations(operations: &Value) -> Vec<Operation> {
             source: optional(operation, "source").map(str::to_owned),
             contents: optional(operation, "contents").map(str::to_owned),
             allowed_overwrite: strings(operation, "allowed"),
+            optional_overwrite: strings(operation, "optional"),
         })
         .collect()
 }
@@ -902,6 +918,8 @@ fn run_fetch(root: &Value) -> String {
             expected_sha256: None,
             source_description: "test".into(),
             content_length: root["length"].as_i64().map(i64::unsigned_abs),
+            transport_sha256: None,
+            expected_size: None,
         };
         let outcome = download::http_client()
             .and_then(|client| download::download_to_partial(&client, &reference, &target))
@@ -943,10 +961,12 @@ fn which_operation(root: &Value) -> String {
         let path = optional(root, "path")
             .map(|path| std::ffi::OsString::from(path.replace("<work>", &base)));
         let name = string(root, "name").replace("<work>", &base);
-        Ok(match paths::find_executable(&name, path.as_deref()) {
-            Ok(found) => text(&masked(&found.to_string_lossy().replace(&base, "<work>"))),
-            Err(_) => error("System.IO.IOException"),
-        })
+        Ok(
+            match paths::find_executable(&name, path.as_deref(), false) {
+                Ok(found) => text(&masked(&found.to_string_lossy().replace(&base, "<work>"))),
+                Err(_) => error("System.IO.IOException"),
+            },
+        )
     };
     run().unwrap_or_else(|_| error("System.IO.IOException"))
 }
@@ -1022,6 +1042,7 @@ fn run_download(root: &Value) -> String {
                 source: optional(artifact, "url").map(|url| Source::Direct {
                     url: url.to_owned(),
                     sha256: optional(artifact, "sha256").map(str::to_owned),
+                    expected_size: None,
                 }),
                 operations: Vec::new(),
                 priority: Priority::Homebrew,
@@ -1036,10 +1057,10 @@ fn run_download(root: &Value) -> String {
             .flatten()
             .filter_map(Value::as_bool)
             .collect();
-        let mut lines = Vec::new();
+        let log = std::cell::RefCell::new(Vec::new());
         let mut asked = 0;
         let mut approve = |warning: &download::UntrustedArtifact| -> anyhow::Result<bool> {
-            lines.push(
+            log.borrow_mut().push(
                 [
                     "warn",
                     &warning.display_name,
@@ -1059,12 +1080,15 @@ fn run_download(root: &Value) -> String {
             asked += 1;
             Ok(answer)
         };
-        let mut local = |_: &Artifact, _: &str| -> anyhow::Result<std::path::PathBuf> {
+        // Records each request for a local archive and offers none, as the C# adapter does.
+        let mut local = |artifact: &Artifact, _: &str| -> anyhow::Result<std::path::PathBuf> {
+            log.borrow_mut().push(format!("prompt|{}", artifact.id));
             anyhow::bail!("The adapter has no archive to offer.")
         };
         badbuilder_core::runtime::set_quiet(true);
         let result = download::download(&artifacts, &downloads, &mut local, &mut approve);
         badbuilder_core::runtime::set_quiet(false);
+        let mut lines = log.into_inner();
         let Ok(result) = result else {
             lines.push("error:download".into());
             return Ok(text(&lines.join("\n")));
