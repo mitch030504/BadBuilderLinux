@@ -83,3 +83,24 @@ No output changed: the 1594 recorded cases still match.
 - `dotnet publish -r linux-x64 --self-contained` fails with SDK 10.0.114: IL3000 for
   `Assembly.Location` in `LinuxDiskBackend.cs:146`, an error under `TreatWarningsAsErrors`. The
   benchmark build used `-p:WarningsNotAsErrors=IL3000`; the CI publish step may fail the same way.
+
+## Real USB, C# v2.5.0 against Rust v3.0.0 (2026-12-07)
+
+Same SanDisk Cruzer Blade (29.3 GiB) and 668-file, 61 MB payload as before; each implementation's own root
+helper prepares and finalizes (from root-owned copies, as 2.5.0 requires; token on stdin), and its own
+install code copies. A pattern was written to the stick's last MiB before every run.
+
+| Run | prepare | install | finalize | total |
+|---|---|---|---|---|
+| C# round 1 | 4.11 s | 18.07 s | 0.17 s | 22.34 s |
+| Rust round 1 | 3.43 s | 14.92 s | 0.08 s | 18.44 s |
+| C# round 2 | 3.62 s | 28.64 s | 0.25 s | 32.51 s |
+| Rust round 2 | 6.64 s | 17.99 s | 0.10 s | 24.72 s |
+
+All four runs: every installed file identical to the payload, the same MBR, boot, backup boot, FSInfo and
+FAT sectors (volume serial masked), the same folders, the last MiB erased, and the same `fsck.fat -n`
+report. Its only note, "Label in boot sector is 'BADUPDATE', but there is no volume label in root
+directory", is the formatter's long-standing behavior (DiscUtils) and the cause of ADR-021. Install times
+are dominated by the stick's write-through speed and vary between rounds.
+
+This run first found that both helpers failed every prepare on the label check (fixed by ADR-021).

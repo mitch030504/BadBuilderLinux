@@ -14,11 +14,9 @@ Found and fixed upstream: C# v2.5.0 asks lsblk for a nonexistent MD_UUID column,
 disks on Linux (ADR-013, fixed on both sides). Port bug fixed: info.txt now keeps the original's
 four-space indentation.
 
-Left: (1) the user runs the real-USB comparison: `SUDO_ASKPASS=<scratch>/askpass.sh sudo -A bash
-<scratch>/device_test.sh`, then `python3 -I <scratch>/compare_device.py` (scratch scripts, not in
-the repo; they install root-owned copies because the 2.5.0 helper refuses caller-writable binaries);
-(2) PR #8 is open; merge only after the user confirms: the merge publishes v3.0.0. The 6 obligation
-families were re-attested by the user on 2026-12-07 (ADR-015..020).
+Left: merge PR #8 only after the user confirms (the merge publishes v3.0.0). Done since: the real-USB
+comparison passed (C# v2.5.0 and Rust identical, BENCHMARKS.md) after fixing a second upstream bug, the
+mount label check (ADR-021); the user re-attested the 6 obligation families (ADR-015..020).
 
 ## Where it stands
 

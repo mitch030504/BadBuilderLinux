@@ -5,11 +5,13 @@ Last updated: 2026-12-07 00:34 CET by Claude Code (Opus 5.5)
 - [Claude Code] **Rust rewrite released as v3.0.0 — PR #8 open**
   (https://github.com/mitch030504/BadBuilderLinux/pull/8, branch `feature/rust-port`).
   The Rust app (`rust/app`) has the behavior of C# v2.5.0; release.yml now publishes it.
-  Waiting on: the user's real-USB comparison and the user's go-ahead to merge (merging
-  publishes v3.0.0). Attestations renewed (ADR-015..020).
+  Waiting on: the user's go-ahead to merge (merging publishes v3.0.0). Real-USB comparison
+  passed on 2026-12-07 (rust/BENCHMARKS.md); attestations renewed (ADR-015..020).
   Session: `.ai/conversations/sessions/2026-12-07/003442-claude-rust-v3-release.md`
 
 ## Recent Completions
+- [2026-12-07 Claude Code] Real USB: C# v2.5.0 and Rust v3.0.0 identical on the SanDisk stick after
+  fixing v2.5.0's mount label check in both (rust/DECISIONS.md ADR-021). #rust #hardware
 - [2026-12-07 Claude Code] Ported C# v2.2.0 -> v2.5.0 into Rust (commits a0fda40, 17fee8c,
   dedee34), switched releases to Rust v3.0.0 (f8ee6f0, 64f2977). Found that v2.5.0 cannot
   enumerate Linux disks (`lsblk` MD_UUID column does not exist) and fixed it in both. #rust #release

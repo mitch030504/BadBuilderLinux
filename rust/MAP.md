@@ -33,9 +33,9 @@ adapter is a bridged unit; their Rust lives in rust/core and rust/platform.
 
 ## Open
 
-- Real USB (2026-12-06, v2.2.0): the Linux helper's prepare/install/finalize matched the original byte
-  for byte on a SanDisk Cruzer Blade; speed and results in [BENCHMARKS.md](BENCHMARKS.md). The v2.5.0
-  rerun needs the user's sudo (scratch device_test.sh).
+- Real USB (2026-12-07, C# v2.5.0 vs Rust v3.0.0): prepare/install/finalize identical byte for byte on a
+  SanDisk Cruzer Blade, last MiB erased; results in [BENCHMARKS.md](BENCHMARKS.md). It found that both
+  helpers rejected every mount on its missing label (ADR-021, fixed in both).
 - Not compared with the original at runtime: the Windows backend's WMI and Win32 calls. Its pure parts
   (disk index, device paths, drive-letter selection) are recorded cases.
 - Cutover done: .github/workflows/release.yml publishes the Rust binaries (ADR-014).

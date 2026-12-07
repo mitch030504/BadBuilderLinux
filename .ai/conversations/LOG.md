@@ -41,3 +41,10 @@
 **Task:** Watch PR #8 CI after the Windows test fix and attestation renewal.
 **Outcome:** All checks pass on the latest commit (Rust and C#, Linux and Windows).
 **Next:** User runs the real-USB comparison and approves the merge (merging publishes v3.0.0).
+
+---
+## 2026-12-07 09:28 CET — Claude Code (Opus 5.5) #hardware #bugfix
+**Task:** Real-USB comparison of C# v2.5.0 and Rust v3.0.0.
+**Outcome:** First run: both helpers rejected every mount (findmnt reports no LABEL for the DiscUtils-style FAT32). Fixed in both (ADR-021). Rerun: all four runs identical (layout, files, last MiB erased, fsck report).
+**Files:** `BadBuilder/Services/Disks/LinuxDiskHelper.cs`, `rust/platform/src/linux.rs`, `rust/DECISIONS.md`, `rust/BENCHMARKS.md`
+**Next:** User approves merging PR #8 (publishes v3.0.0).
