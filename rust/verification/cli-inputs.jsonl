@@ -1,0 +1,18 @@
+{"name":"version","args":["--version"]}
+{"name":"unknown","args":["unknown"]}
+{"name":"help","args":["--help"]}
+{"name":"extra-version","args":["--version","extra"]}
+{"name":"helper-missing","args":["--disk-helper"]}
+{"name":"helper-unknown","args":["--disk-helper","invalid"]}
+{"name":"helper-incomplete","args":["--disk-helper","prepare","--device"]}
+{"name":"helper-required","args":["--disk-helper","prepare"]}
+{"name":"version-with-value","args":["--version=1"]}
+{"name":"version-twice","args":["--version","--version"]}
+{"name":"short-version","args":["-V"]}
+{"name":"helper-equals","args":["--disk-helper=prepare"]}
+{"name": "helper-token-stdin", "args": ["--disk-helper", "prepare", "--device", "/dev/sdz", "--fingerprint", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", "--uid", "1000", "--gid", "1000", "--workspace", "/workspace", "--cache", "/cache"], "stdin": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\n"}
+{"name": "helper-token-missing", "args": ["--disk-helper", "prepare", "--device", "/dev/sdz", "--fingerprint", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", "--uid", "1000", "--gid", "1000", "--workspace", "/workspace", "--cache", "/cache"]}
+{"name": "helper-token-short", "args": ["--disk-helper", "prepare", "--device", "/dev/sdz", "--fingerprint", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", "--uid", "1000", "--gid", "1000", "--workspace", "/workspace", "--cache", "/cache"], "stdin": "abc\n"}
+{"name": "helper-token-argument", "args": ["--disk-helper", "prepare", "--device", "/dev/sdz", "--fingerprint", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", "--uid", "1000", "--gid", "1000", "--workspace", "/workspace", "--cache", "/cache", "--token", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"], "stdin": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\n"}
+{"name": "helper-finalize-mount-mismatch", "args": ["--disk-helper", "finalize", "--device", "/dev/sdz", "--fingerprint", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", "--uid", "1000", "--gid", "1000", "--workspace", "/workspace", "--cache", "/cache", "--mount", "/run/badbuilder/1000/other"], "stdin": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\n"}
+{"name": "helper-finalize-mount-match", "args": ["--disk-helper", "finalize", "--device", "/dev/sdz", "--fingerprint", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", "--uid", "1000", "--gid", "1000", "--workspace", "/workspace", "--cache", "/cache", "--mount", "/run/badbuilder/1000/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"], "stdin": "  bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb  \r\n"}

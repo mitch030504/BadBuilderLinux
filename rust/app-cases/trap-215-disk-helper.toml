@@ -1,0 +1,4 @@
+bin.name = "badbuilder-reference"
+args = ["--disk-helper", "finalize", "--device", "/dev/sdz", "--fingerprint", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", "--uid", "2147483648", "--gid", "1000", "--workspace", "/workspace", "--cache", "/cache", "--mount", "/run/badbuilder/1000/other"]
+status.code = 4
+fs.sandbox = true

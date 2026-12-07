@@ -404,3 +404,6 @@ secrets.json
 appsettings.*.local.json
 *.pem
 *.key
+
+# Rust port build output
+**/target/

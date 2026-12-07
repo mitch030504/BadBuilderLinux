@@ -1,0 +1,32 @@
+[package]
+name = "badbuilder-core"
+version = "3.0.0"
+edition = "2024"
+rust-version = "1.97"
+
+[dependencies]
+anyhow = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+hex = "0.4"
+tempfile = "3"
+fs2 = "0.4"
+uuid = { version = "1", features = ["v4"] }
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
+ctrlc = "3"
+chrono = { version = "0.4", features = ["serde"] }
+zip = { version = "9.9.0", default-features = false, features = ["deflate", "deflate64", "bzip2", "lzma"] }
+sevenz-rust2 = "0.27"
+rars = { version = "0.13.2", default-features = false, features = ["cjk-names"] }
+tar = "0.4"
+flate2 = "1"
+bzip2 = "0.6"
+lzma-rust2 = { version = "0.26", features = ["lzip"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+fatfs = "0.3"
+fscommon = "0.1"

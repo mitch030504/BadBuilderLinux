@@ -1,0 +1,4 @@
+bin.name = "badbuilder-reference"
+args = ["--version", "日本語"]
+status.code = 2
+fs.sandbox = true

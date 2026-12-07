@@ -457,7 +457,10 @@ internal static class LinuxDiskHelper
         if (!string.Equals(source, partition, StringComparison.Ordinal) ||
             !string.Equals(Path.GetFullPath(target), mountRoot, StringComparison.Ordinal) ||
             !string.Equals(fileSystem, "vfat", StringComparison.OrdinalIgnoreCase) ||
-            !string.Equals(label.Trim(), "BADUPDATE", StringComparison.OrdinalIgnoreCase) ||
+            // libblkid reports LABEL only from a root-directory volume-label entry, which the
+            // formatter does not write (the label is in the boot sector), so findmnt shows none.
+            // As on Windows, only a label that is actually reported must match.
+            !(string.IsNullOrWhiteSpace(label) || string.Equals(label.Trim(), "BADUPDATE", StringComparison.OrdinalIgnoreCase)) ||
             !mountOptions.Contains("nodev") ||
             !mountOptions.Contains("nosuid") ||
             !mountOptions.Contains("noexec") ||

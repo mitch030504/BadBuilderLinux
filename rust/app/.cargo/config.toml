@@ -1,0 +1,4 @@
+# The Windows release must run without the Visual C++ redistributable, as the original's
+# self-contained executable did: link the C runtime statically.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

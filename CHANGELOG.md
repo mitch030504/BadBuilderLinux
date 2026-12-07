@@ -1,5 +1,21 @@
 # Changelog
 
+## [3.0.0](https://github.com/mitch030504/BadBuilderLinux/releases/tag/v3.0.0) — 2026-12-07
+
+BadBuilder is now a native Rust application with the behavior of 2.5.0. The
+published binaries are built from `rust/app`; the C# application remains the
+reference it is verified against (1851 recorded original cases and 318
+command-line cases, all matching).
+
+### Fixed
+
+- Linux disk enumeration: `lsblk` was asked for an `MD_UUID` column that no util-linux release has, so the target-drive menu failed. RAID members are still protected through their `UUID`, which carries the array UUID. Fixed in the C# reference too.
+
+### Changed
+
+- No .NET runtime: the Linux binary needs glibc 2.35 or newer, and the Windows binary links its C runtime statically.
+- Startup, archive handling and planning are much faster, and memory use drops from tens or hundreds of megabytes to a few.
+
 ## [2.5.0](https://github.com/mitch030504/BadBuilderLinux/releases/tag/v2.5.0) — 2026-11-08
 
 **Breaking:** the Linux binary must be installed root-owned, and sudo must be
