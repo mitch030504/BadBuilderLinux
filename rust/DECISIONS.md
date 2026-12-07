@@ -106,3 +106,39 @@ newer than 2.35; the Windows MSVC build links the C runtime statically (rust/app
 embeds the original's requireAdministrator manifest (rust/app/windows/app.manifest).
 Consequences: the C# app is no longer released; CI keeps building and testing it as the reference.
 Supersedes the case counts in ADR-012.
+
+## ADR-015: Attest 1 family: export
+Status: accepted (2026-12-07)
+Context: the ledger cannot prove these families complete (`export`: partial, 1 listed, 2 not listed)
+Decision: attested by a person, because BadBuilder is a CLI with no library API; its only public static method is the verification adapter's Execute, recorded with 1851 cases from C# v2.5.0. The two sites the scan cannot read are not part of this family: BadBuilder/Services/InstallService.cs (a parse error in the scanner's C# grammar; the file compiles and is covered by the install and catalog_install cases) and scripts/verify_xeunshackle_max_release.py (a CI-only Python check).
+Consequences: `app lift` accepts the family as it is listed today; the attestation stops holding as soon as the ledger of the family changes, and a new one is then needed
+
+## ADR-016: Attest 1 family: command
+Status: accepted (2026-12-07)
+Context: the ledger cannot prove these families complete (`command`: unknown, 0 listed, 2 not listed)
+Decision: attested by a person, because No subcommands. Modes are no arguments (interactive menus, behavioral tests per ADR-002), --version, and --disk-helper prepare|finalize; all non-interactive forms are in rust/app-cases (318 cases recorded from v2.5.0). The two sites the scan cannot read are not part of this family: BadBuilder/Services/InstallService.cs (a parse error in the scanner's C# grammar; the file compiles and is covered by the install and catalog_install cases) and scripts/verify_xeunshackle_max_release.py (a CI-only Python check).
+Consequences: `app lift` accepts the family as it is listed today; the attestation stops holding as soon as the ledger of the family changes, and a new one is then needed
+
+## ADR-017: Attest 1 family: flag
+Status: accepted (2026-12-07)
+Context: the ledger cannot prove these families complete (`flag`: unknown, 0 listed, 2 not listed)
+Decision: attested by a person, because Flags are --version, --disk-helper and the helper's --device --fingerprint --uid --gid --mount --workspace --cache (since v2.5.0 the cleanup token comes on standard input, not --token); all exercised by rust/app-cases and the adapter's helper cases. The two sites the scan cannot read are not part of this family: BadBuilder/Services/InstallService.cs (a parse error in the scanner's C# grammar; the file compiles and is covered by the install and catalog_install cases) and scripts/verify_xeunshackle_max_release.py (a CI-only Python check).
+Consequences: `app lift` accepts the family as it is listed today; the attestation stops holding as soon as the ledger of the family changes, and a new one is then needed
+
+## ADR-018: Attest 1 family: route
+Status: accepted (2026-12-07)
+Context: the ledger cannot prove these families complete (`route`: unknown, 0 listed, 2 not listed)
+Decision: attested by a person, because BadBuilder is not a server and has no HTTP routes. The two sites the scan cannot read are not part of this family: BadBuilder/Services/InstallService.cs (a parse error in the scanner's C# grammar; the file compiles and is covered by the install and catalog_install cases) and scripts/verify_xeunshackle_max_release.py (a CI-only Python check).
+Consequences: `app lift` accepts the family as it is listed today; the attestation stops holding as soon as the ledger of the family changes, and a new one is then needed
+
+## ADR-019: Attest 1 family: env
+Status: accepted (2026-12-07)
+Context: the ledger cannot prove these families complete (`env`: unknown, 0 listed, 2 not listed)
+Decision: attested by a person, because The original reads XDG_CACHE_HOME, HOME, PATH, SUDO_UID and SUDO_GID (compared by the adapter's cache_root, which and sudo_id cases) and LOCALAPPDATA on Windows only (covered by the Windows build and CI); as root it sets PATH to the system directories and removes LD_PRELOAD, LD_LIBRARY_PATH, LD_AUDIT and LD_DEBUG for the commands it starts, which the Linux backend does too. The two sites the scan cannot read are not part of this family: BadBuilder/Services/InstallService.cs (a parse error in the scanner's C# grammar; the file compiles and is covered by the install and catalog_install cases) and scripts/verify_xeunshackle_max_release.py (a CI-only Python check).
+Consequences: `app lift` accepts the family as it is listed today; the attestation stops holding as soon as the ledger of the family changes, and a new one is then needed
+
+## ADR-020: Attest 1 family: error-path
+Status: accepted (2026-12-07)
+Context: the ledger cannot prove these families complete (`error-path`: unknown, 0 listed, 2 not listed)
+Decision: attested by a person, because Archive, format, signature erase, install, download/cache, HTTP fetch, path, helper-parse, launch.ini, Peer Pressure, Windows drive-letter and environment error paths are compared with C# v2.5.0 (1851 cases); root-, device- and Windows-only paths (live helper prepare/finalize, the Windows WMI and Win32 calls) are verified by Rust tests and review. The two sites the scan cannot read are not part of this family: BadBuilder/Services/InstallService.cs (a parse error in the scanner's C# grammar; the file compiles and is covered by the install and catalog_install cases) and scripts/verify_xeunshackle_max_release.py (a CI-only Python check).
+Consequences: `app lift` accepts the family as it is listed today; the attestation stops holding as soon as the ledger of the family changes, and a new one is then needed

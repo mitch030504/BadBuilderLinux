@@ -57,3 +57,63 @@ state = "partial"
 obligations = 0
 unlisted = 0
 fingerprint = "0cce5e930b60758c"
+
+[[attest]]
+adr = "ADR-015"
+date = "2026-12-07"
+family = "export"
+reason = "BadBuilder is a CLI with no library API; its only public static method is the verification adapter's Execute, recorded with 1851 cases from C# v2.5.0. The two sites the scan cannot read are not part of this family: BadBuilder/Services/InstallService.cs (a parse error in the scanner's C# grammar; the file compiles and is covered by the install and catalog_install cases) and scripts/verify_xeunshackle_max_release.py (a CI-only Python check)."
+state = "partial"
+obligations = 1
+unlisted = 2
+fingerprint = "f71dad7f2422dcac"
+
+[[attest]]
+adr = "ADR-016"
+date = "2026-12-07"
+family = "command"
+reason = "No subcommands. Modes are no arguments (interactive menus, behavioral tests per ADR-002), --version, and --disk-helper prepare|finalize; all non-interactive forms are in rust/app-cases (318 cases recorded from v2.5.0). The two sites the scan cannot read are not part of this family: BadBuilder/Services/InstallService.cs (a parse error in the scanner's C# grammar; the file compiles and is covered by the install and catalog_install cases) and scripts/verify_xeunshackle_max_release.py (a CI-only Python check)."
+state = "unknown"
+obligations = 0
+unlisted = 2
+fingerprint = "fdda67ffd50aad1c"
+
+[[attest]]
+adr = "ADR-017"
+date = "2026-12-07"
+family = "flag"
+reason = "Flags are --version, --disk-helper and the helper's --device --fingerprint --uid --gid --mount --workspace --cache (since v2.5.0 the cleanup token comes on standard input, not --token); all exercised by rust/app-cases and the adapter's helper cases. The two sites the scan cannot read are not part of this family: BadBuilder/Services/InstallService.cs (a parse error in the scanner's C# grammar; the file compiles and is covered by the install and catalog_install cases) and scripts/verify_xeunshackle_max_release.py (a CI-only Python check)."
+state = "unknown"
+obligations = 0
+unlisted = 2
+fingerprint = "fdda67ffd50aad1c"
+
+[[attest]]
+adr = "ADR-018"
+date = "2026-12-07"
+family = "route"
+reason = "BadBuilder is not a server and has no HTTP routes. The two sites the scan cannot read are not part of this family: BadBuilder/Services/InstallService.cs (a parse error in the scanner's C# grammar; the file compiles and is covered by the install and catalog_install cases) and scripts/verify_xeunshackle_max_release.py (a CI-only Python check)."
+state = "unknown"
+obligations = 0
+unlisted = 2
+fingerprint = "fdda67ffd50aad1c"
+
+[[attest]]
+adr = "ADR-019"
+date = "2026-12-07"
+family = "env"
+reason = "The original reads XDG_CACHE_HOME, HOME, PATH, SUDO_UID and SUDO_GID (compared by the adapter's cache_root, which and sudo_id cases) and LOCALAPPDATA on Windows only (covered by the Windows build and CI); as root it sets PATH to the system directories and removes LD_PRELOAD, LD_LIBRARY_PATH, LD_AUDIT and LD_DEBUG for the commands it starts, which the Linux backend does too. The two sites the scan cannot read are not part of this family: BadBuilder/Services/InstallService.cs (a parse error in the scanner's C# grammar; the file compiles and is covered by the install and catalog_install cases) and scripts/verify_xeunshackle_max_release.py (a CI-only Python check)."
+state = "unknown"
+obligations = 0
+unlisted = 2
+fingerprint = "fdda67ffd50aad1c"
+
+[[attest]]
+adr = "ADR-020"
+date = "2026-12-07"
+family = "error-path"
+reason = "Archive, format, signature erase, install, download/cache, HTTP fetch, path, helper-parse, launch.ini, Peer Pressure, Windows drive-letter and environment error paths are compared with C# v2.5.0 (1851 cases); root-, device- and Windows-only paths (live helper prepare/finalize, the Windows WMI and Win32 calls) are verified by Rust tests and review. The two sites the scan cannot read are not part of this family: BadBuilder/Services/InstallService.cs (a parse error in the scanner's C# grammar; the file compiles and is covered by the install and catalog_install cases) and scripts/verify_xeunshackle_max_release.py (a CI-only Python check)."
+state = "unknown"
+obligations = 0
+unlisted = 2
+fingerprint = "fdda67ffd50aad1c"

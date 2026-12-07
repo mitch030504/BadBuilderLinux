@@ -17,9 +17,8 @@ four-space indentation.
 Left: (1) the user runs the real-USB comparison: `SUDO_ASKPASS=<scratch>/askpass.sh sudo -A bash
 <scratch>/device_test.sh`, then `python3 -I <scratch>/compare_device.py` (scratch scripts, not in
 the repo; they install root-owned copies because the 2.5.0 helper refuses caller-writable binaries);
-(2) the user decides whether to renew the 6 obligation attestations (the ledger changed, see MAP.md);
-(3) push feature/rust-port, open the PR, wait for CI, and merge only after the user confirms: the
-merge publishes v3.0.0.
+(2) PR #8 is open; merge only after the user confirms: the merge publishes v3.0.0. The 6 obligation
+families were re-attested by the user on 2026-12-07 (ADR-015..020).
 
 ## Where it stands
 
@@ -28,7 +27,7 @@ merge publishes v3.0.0.
   `cargo test`), 318/318 CLI cases (`rust-anything app replay . --build rust/app/target/debug/badbuilder`).
 - fmt, clippy -D warnings and tests pass for core, platform, portoracle-rs and app; Windows target
   clippy-clean and core tests pass under Wine. CI job `rust` added (not yet run on GitHub).
-- Obligations: the 6 attestations (ADR-006..011) need renewing by the user; see MAP.md.
+- Obligations: nothing blocks (6 families re-attested by the user, ADR-015..020).
 - Re-recording after changing PortOracle.cs: `rust-anything record portoracle-rs --inputs
   verification/core-inputs.jsonl` from rust/, then `cargo test` in rust/portoracle-rs (`rust-anything
   diff` rebuilds a stale pre-lift bridge; do not commit the .so it writes).

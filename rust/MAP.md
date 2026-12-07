@@ -24,12 +24,11 @@ adapter is a bridged unit; their Rust lives in rust/core and rust/platform.
 ## Evidence and decisions
 
 - [Decisions](DECISIONS.md) (ADR-005 verification boundary, ADR-006..011 attestations, ADR-012 targets,
-  ADR-013 lsblk MD_UUID fix, ADR-014 v3.0.0 release),
+  ADR-013 lsblk MD_UUID fix, ADR-014 v3.0.0 release, ADR-015..020 attestations),
   [terms](GLOSSARY.md), [research](research/), [handoff](HANDOFF.md),
   [verification boundary](verification/README.md).
-- Obligations: the 6 attestations of 2026-12-06 no longer match the ledger, which now lists two sites
-  the scanner cannot read (a parse error in BadBuilder/Services/InstallService.cs, and the Python
-  scripts/verify_xeunshackle_max_release.py). Renewing them is the user's decision.
+- Obligations: nothing blocks. The user re-attested all 6 families on 2026-12-07 (ADR-015..020) after
+  the ledger changed (two sites the scanner cannot read: InstallService.cs, the Python release check).
 - Original suite: 55 passing C# tests (43 original + adapter tests).
 
 ## Open

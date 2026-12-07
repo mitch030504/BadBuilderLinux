@@ -19,7 +19,7 @@ The port matches C# v2.5.0 on 1851 recorded cases and 318 CLI cases; release.yml
 | Hardware validation on a disposable USB | pending (user runs the scratch device test) | — | — |
 | Port C# v2.2.0 -> v2.5.0 into Rust | done | Claude Code (Opus 5.5) | 2026-12-07 |
 | Switch releases to the Rust app, v3.0.0 (PR #8) | in review | Claude Code (Opus 5.5) | 2026-12-07 |
-| Renew obligation attestations | pending (user decision) | — | — |
+| Renew obligation attestations | done (user, ADR-015..020) | user via Claude Code | 2026-12-07 |
 | Merge PR #8 (publishes v3.0.0) | pending (user decision) | — | — |
 | Merge `audit/full-sweep` and release v2.5.0 | done | OpenCode (DeepSeek V4.1 Flash) | 2026-11-08 |
 

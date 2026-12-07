@@ -5,8 +5,8 @@ Last updated: 2026-12-07 00:34 CET by Claude Code (Opus 5.5)
 - [Claude Code] **Rust rewrite released as v3.0.0 — PR #8 open**
   (https://github.com/mitch030504/BadBuilderLinux/pull/8, branch `feature/rust-port`).
   The Rust app (`rust/app`) has the behavior of C# v2.5.0; release.yml now publishes it.
-  Waiting on: CI, the user's real-USB comparison, the user's decision on renewing the
-  obligation attestations, and the user's go-ahead to merge (merging publishes v3.0.0).
+  Waiting on: the user's real-USB comparison and the user's go-ahead to merge (merging
+  publishes v3.0.0). Attestations renewed (ADR-015..020).
   Session: `.ai/conversations/sessions/2026-12-07/003442-claude-rust-v3-release.md`
 
 ## Recent Completions
@@ -23,10 +23,7 @@ Last updated: 2026-12-07 00:34 CET by Claude Code (Opus 5.5)
 
 ## Pending Decisions
 - **Merge PR #8 (publishes v3.0.0)** — the user's call, after CI and the real-USB run.
-- **Obligation attestations** — `rust-anything obligations . --check` lists 6 families whose
-  2026-12-06 attestations no longer match the ledger (scanner cannot parse
-  `BadBuilder/Services/InstallService.cs`; it does not read the Python release-check script).
-  Only the user can re-attest.
+- Obligation attestations: renewed by the user on 2026-12-07 (rust/DECISIONS.md ADR-015..020).
 - **Hardware validation.** Physical USB behaviour, Windows runtime behaviour,
   and the sudoers boundary are still manual checks. Run the hardware checklist
   before relying on v2.5.0 for a real console.
