@@ -9,8 +9,10 @@ fn run_with_cache(
     input: &str,
     cache: &tempfile::TempDir,
 ) -> Result<std::process::Output, Box<dyn std::error::Error>> {
+    // The cache lives under XDG_CACHE_HOME on Linux and LOCALAPPDATA on Windows.
     let mut child = Command::new(env!("CARGO_BIN_EXE_badbuilder"))
         .env("XDG_CACHE_HOME", cache.path())
+        .env("LOCALAPPDATA", cache.path())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -138,7 +140,11 @@ fn peer_pressure_hides_the_bootstrap_and_renames_homebrew() -> Result<(), Box<dy
 fn a_pending_cleanup_adds_retry_and_blocks_installation() -> Result<(), Box<dyn std::error::Error>>
 {
     let cache = tempfile::tempdir()?;
-    let folder = cache.path().join("badbuilder");
+    let folder = if cfg!(windows) {
+        cache.path().join("BadBuilder").join("Cache")
+    } else {
+        cache.path().join("badbuilder")
+    };
     std::fs::create_dir_all(&folder)?;
     std::fs::write(
         folder.join("pending-cleanup.json"),
