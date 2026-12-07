@@ -142,3 +142,15 @@ Status: accepted (2026-12-07)
 Context: the ledger cannot prove these families complete (`error-path`: unknown, 0 listed, 2 not listed)
 Decision: attested by a person, because Archive, format, signature erase, install, download/cache, HTTP fetch, path, helper-parse, launch.ini, Peer Pressure, Windows drive-letter and environment error paths are compared with C# v2.5.0 (1851 cases); root-, device- and Windows-only paths (live helper prepare/finalize, the Windows WMI and Win32 calls) are verified by Rust tests and review. The two sites the scan cannot read are not part of this family: BadBuilder/Services/InstallService.cs (a parse error in the scanner's C# grammar; the file compiles and is covered by the install and catalog_install cases) and scripts/verify_xeunshackle_max_release.py (a CI-only Python check).
 Consequences: `app lift` accepts the family as it is listed today; the attestation stops holding as soon as the ledger of the family changes, and a new one is then needed
+
+## ADR-021: Accept a mount whose filesystem reports no label, in the port and the reference
+Status: accepted (2026-12-07), by the implementing agent; flagged to the user for review before merge
+Context: v2.5.0's helper requires findmnt's LABEL to be BADUPDATE. libblkid (util-linux 2.42 here) takes
+LABEL only from a root-directory volume-label entry; the formatter, DiscUtils in C# and byte-identical in
+Rust, writes the label only into the boot sector, so udev and findmnt report no label. On the real USB both
+the C# and the Rust helper failed every prepare with "did not have the expected … label …".
+Decision: both helpers accept an empty label and still reject a different one, as the Windows backend
+already does with WMI's label. The source partition, filesystem type, owner and safety options are still
+required, and the partition was just created on the revalidated disk.
+Consequences: the formatted bytes stay identical to the original's (the recorded format cases are
+unchanged); Linux file managers keep showing no label, as with every earlier release.

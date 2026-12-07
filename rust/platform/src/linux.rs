@@ -908,6 +908,13 @@ fn delete_mount(path: &Path, uid: u32) -> Result<()> {
     }
     Ok(())
 }
+/// libblkid reports `LABEL` only from a root-directory volume-label entry, which the formatter does
+/// not write (the label is in the boot sector), so findmnt shows none. As on Windows, only a label
+/// that is actually reported must match (ADR-021).
+fn label_matches(label: &str) -> bool {
+    let label = label.trim();
+    label.is_empty() || label.eq_ignore_ascii_case("BADUPDATE")
+}
 fn verify_mount(partition: &str, mount: &Path, uid: u32, gid: u32) -> Result<()> {
     let find = run(
         "findmnt",
@@ -942,7 +949,7 @@ fn verify_mount(partition: &str, mount: &Path, uid: u32, gid: u32) -> Result<()>
         field("source") == partition
             && target == mount
             && field("fstype").eq_ignore_ascii_case("vfat")
-            && field("label").trim().eq_ignore_ascii_case("BADUPDATE")
+            && label_matches(field("label"))
             && ["nodev", "nosuid", "noexec"]
                 .iter()
                 .all(|s| options.contains(s))
@@ -1191,6 +1198,13 @@ mod tests {
         assert!(json.contains(r#""mountRoot":"/run/badbuilder/1000/t""#));
         assert!(json.contains(r#""pid":7"#) && json.contains(r#""bootId":"b""#));
         Ok(())
+    }
+    #[test]
+    fn a_missing_label_passes_but_a_different_one_does_not() {
+        assert!(label_matches(""));
+        assert!(label_matches(" BADUPDATE "));
+        assert!(label_matches("badupdate"));
+        assert!(!label_matches("OTHER"));
     }
     #[test]
     fn time_spans_print_like_dotnet() {
